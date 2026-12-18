@@ -1,0 +1,2286 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>智慧教室座位排程系統</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- SheetJS 雙重備援 CDN (支援 .xlsx / .xls 解析與範本匯出) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+  <script>
+    if (typeof XLSX === 'undefined') {
+      document.write('<script src="https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js"><\/script>');
+    }
+  </script>
+  <!-- Google Fonts: Noto Sans TC & Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Noto Sans TC"', 'Inter', 'sans-serif'],
+          },
+          colors: {
+            indigoDeep: '#1E2A4A',
+            indigoSoft: '#334678',
+            warmCanvas: '#F8F6F2',
+            mintSoft: '#E6F4F1',
+            mintBorder: '#4CA89B',
+            amberSoft: '#FEF7E6',
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    body {
+      background-color: #F8F6F2;
+      color: #1E2A4A;
+      font-family: 'Noto Sans TC', 'Inter', sans-serif;
+    }
+
+    /* 梅花座 / 停用座位的淡灰斜線背景 */
+    .seat-disabled {
+      background-color: #F1F5F9;
+      background-image: repeating-linear-gradient(
+        -45deg,
+        rgba(148, 163, 184, 0.16),
+        rgba(148, 163, 184, 0.16) 8px,
+        transparent 8px,
+        transparent 16px
+      );
+    }
+
+    /* 拖曳目標高亮 */
+    .drag-over {
+      transform: scale(1.03);
+      border-color: #3B82F6 !important;
+      box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.25);
+    }
+
+    /* 衝突警示柔和紅虛線 */
+    .seat-conflict {
+      border: 2px dashed #E11D48 !important;
+      background-color: #FFF1F2 !important;
+    }
+
+    /* 選取交換中狀態 */
+    .seat-selected {
+      border: 2px solid #2563EB !important;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.2);
+      transform: translateY(-2px);
+    }
+
+    /* 列印專用樣式 (A4 單頁友善) */
+    @media print {
+      @page {
+        margin: 10mm;
+        size: auto;
+      }
+      body {
+        background: #FFFFFF !important;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .no-print {
+        display: none !important;
+      }
+      #main-wrapper {
+        display: block !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        max-width: 100% !important;
+      }
+      #canvas-panel {
+        width: 100% !important;
+        max-width: 100% !important;
+        box-shadow: none !important;
+        border: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+      }
+      #seating-grid-wrapper {
+        padding: 0 !important;
+      }
+      .seat-card {
+        box-shadow: none !important;
+        break-inside: avoid;
+      }
+      .print-note-area {
+        border: 1px solid #CBD5E1 !important;
+        background: #FFFFFF !important;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen antialiased">
+
+  <!-- 頂部通知 Toast 容器 (取代 alert) -->
+  <div id="toast-container" class="no-print fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <!-- 確認對話框 Modal (取代 confirm) -->
+  <div id="confirm-modal" class="no-print fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
+      <h3 id="confirm-title" class="text-lg font-bold text-indigoDeep mb-2">確認操作</h3>
+      <p id="confirm-message" class="text-sm text-slate-600 mb-6"></p>
+      <div class="flex justify-end gap-2">
+        <button id="confirm-cancel" type="button" class="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 transition">取消</button>
+        <button id="confirm-ok" type="button" class="px-4 py-2 rounded-xl text-sm font-medium text-white bg-rose-600 hover:bg-rose-700 transition">確定清除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主容器 -->
+  <div id="main-wrapper" class="max-w-[1600px] mx-auto px-3 sm:px-5 py-4 flex flex-col lg:flex-row gap-5">
+
+    <!-- 左側設定面板（可折疊，列印時自動隱藏） -->
+    <aside id="sidebar-panel" class="no-print w-full lg:w-[390px] shrink-0 transition-all duration-300">
+      <div class="bg-white rounded-3xl shadow-sm border border-slate-200/80 overflow-hidden sticky top-4">
+        <!-- 面板標頭 -->
+        <div class="bg-indigoDeep text-white px-5 py-4 flex items-center justify-between">
+          <div class="flex items-center gap-2.5">
+            <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+              <svg class="w-5 h-5 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2V6zM14 6a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2V6zM4 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2H6a2 2 0 01-2-2v-2zM14 16a2 2 0 012-2h2a2 2 0 012 2v2a2 2 0 01-2 2h-2a2 2 0 01-2-2v-2z" />
+              </svg>
+            </div>
+            <div>
+              <h1 class="font-bold text-base leading-tight">智慧教室座位排程系統</h1>
+              <p class="text-[11px] text-slate-300">九宮格輪替 × 原位同性別遞補 × 分組鎖定</p>
+            </div>
+          </div>
+          <button id="toggle-sidebar-btn" type="button" title="折疊設定面板" class="p-2 rounded-xl hover:bg-white/10 transition text-slate-200">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M11 19l-7-7 7-7m8 14l-7-7 7-7" />
+            </svg>
+          </button>
+        </div>
+
+        <!-- 面板內容 -->
+        <div class="p-5 space-y-5 max-h-[calc(100vh-110px)] overflow-y-auto">
+          <!-- 班級與類型 -->
+          <div class="space-y-3">
+            <div>
+              <label for="class-name-input" class="block text-xs font-semibold text-slate-600 mb-1.5">班級名稱</label>
+              <input id="class-name-input" type="text" value="908" placeholder="例如：908"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 focus:border-indigoSoft text-sm font-medium transition" />
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1.5">座位表類型</label>
+              <div class="grid grid-cols-1 gap-1.5">
+                <button data-type="原班座位表" type="button" class="plan-type-btn w-full text-left px-3.5 py-2 rounded-xl text-sm font-medium border transition flex items-center justify-between">
+                  <span>🏠 原班座位表</span>
+                  <span class="type-dot w-2 h-2 rounded-full"></span>
+                </button>
+                <button data-type="英文分組座位表" type="button" class="plan-type-btn w-full text-left px-3.5 py-2 rounded-xl text-sm font-medium border transition flex items-center justify-between">
+                  <span>🔤 英文分組座位表</span>
+                  <span class="type-dot w-2 h-2 rounded-full"></span>
+                </button>
+                <button data-type="數學分組座位表" type="button" class="plan-type-btn w-full text-left px-3.5 py-2 rounded-xl text-sm font-medium border transition flex items-center justify-between">
+                  <span>📐 數學分組座位表</span>
+                  <span class="type-dot w-2 h-2 rounded-full"></span>
+                </button>
+              </div>
+              <!-- 交互比對摘要列 -->
+              <div id="cross-compare-bar" class="hidden mt-2 px-3 py-2 rounded-xl bg-mintSoft/80 border border-mintBorder/40 text-xs font-semibold text-teal-900 flex items-center justify-between">
+                <span>交互比對結果</span>
+                <span id="cross-compare-text">原班留任 0 人｜外班加入 0 人</span>
+              </div>
+            </div>
+          </div>
+
+          <hr class="border-slate-100" />
+
+          <!-- 教室配置與開關 -->
+          <div class="space-y-2.5">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label for="rows-input" class="block text-xs font-semibold text-slate-600 mb-1.5">橫列數 (Rows)</label>
+                <input id="rows-input" type="number" min="2" max="12" value="6"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 text-sm font-medium" />
+              </div>
+              <div>
+                <label for="cols-input" class="block text-xs font-semibold text-slate-600 mb-1.5">直行數 (Cols)</label>
+                <input id="cols-input" type="number" min="2" max="12" value="5"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 text-sm font-medium" />
+              </div>
+            </div>
+
+            <!-- 梅花座開關 -->
+            <label class="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer hover:bg-slate-100/70 transition">
+              <div>
+                <div class="text-xs font-bold text-indigoDeep">梅花座（男女交錯）</div>
+                <div class="text-[10px] text-slate-500">依棋盤格交替安排男生與女生，不留空格</div>
+              </div>
+              <input id="checkerboard-toggle" type="checkbox" class="sr-only peer" />
+              <div class="relative w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigoDeep"></div>
+            </label>
+
+            <!-- 分組課原位同性別遞補開關 -->
+            <label id="same-gender-wrapper" class="flex items-center justify-between p-2.5 rounded-xl bg-violet-50/80 border border-violet-200/70 cursor-pointer hover:bg-violet-50 transition">
+              <div>
+                <div class="text-xs font-bold text-violet-900">分組課原位同性別遞補</div>
+                <div class="text-[10px] text-violet-700">原班離開空位優先由外班同性別同學遞補（男補男、女補女）</div>
+              </div>
+              <input id="same-gender-toggle" type="checkbox" checked class="sr-only peer" />
+              <div class="relative w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-violet-600"></div>
+            </label>
+
+            <!-- 鎖定原班留任生位置開關 -->
+            <label id="lock-home-wrapper" class="flex items-center justify-between p-2.5 rounded-xl bg-mintSoft/80 border border-mintBorder/40 cursor-pointer transition">
+              <div>
+                <div class="text-xs font-bold text-teal-900">鎖定原班留任生位置</div>
+                <div class="text-[10px] text-teal-700">分組課嚴格保留與原班相同同學的座位</div>
+              </div>
+              <input id="lock-home-toggle" type="checkbox" checked class="sr-only peer" />
+              <div class="relative w-10 h-5 bg-slate-300 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-mintBorder"></div>
+            </label>
+          </div>
+
+          <hr class="border-slate-100" />
+
+          <!-- 三份獨立名單 Excel / CSV 上傳區 -->
+          <div class="space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-semibold text-slate-600">三份名單匯入（Excel / CSV）</label>
+              <div class="flex items-center gap-1.5">
+                <button id="download-template-btn" type="button" class="text-[11px] font-semibold text-teal-700 hover:text-teal-900 bg-teal-50 hover:bg-teal-100 px-2 py-1 rounded-lg transition border border-teal-200/70">
+                  下載範本
+                </button>
+                <button id="load-sample-btn" type="button" class="text-[11px] font-semibold text-indigoSoft hover:text-indigoDeep bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded-lg transition">
+                  載入三份範例
+                </button>
+              </div>
+            </div>
+
+            <!-- 1. 原班名單上傳區 -->
+            <div class="rounded-2xl border border-slate-200/90 bg-slate-50/50 overflow-hidden">
+              <div id="dropzone-home" class="p-2.5 cursor-pointer hover:bg-indigo-50/50 transition flex items-center justify-between gap-2">
+                <input id="file-input-home" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-sm">🏠</span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-indigoDeep">原班名單</div>
+                    <div class="text-[10px] text-slate-500 truncate">點擊或拖曳 .xlsx / .xls / .csv</div>
+                  </div>
+                </div>
+                <span id="badge-home" class="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">0 人</span>
+              </div>
+              <div id="status-home" class="hidden px-2.5 pb-1.5 text-[10px] font-medium"></div>
+              <details class="border-t border-slate-200/70 bg-white">
+                <summary class="cursor-pointer px-2.5 py-1.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-50">檢視 / 手動編輯原班名單</summary>
+                <div class="p-2 pt-0">
+                  <textarea id="textarea-home" rows="4" placeholder="1,王小明,男,2 5&#10;2,李小華,女,1"
+                    class="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 text-[11px] font-mono resize-y"></textarea>
+                </div>
+              </details>
+            </div>
+
+            <!-- 2. 英文分組名單上傳區 -->
+            <div class="rounded-2xl border border-slate-200/90 bg-slate-50/50 overflow-hidden">
+              <div id="dropzone-english" class="p-2.5 cursor-pointer hover:bg-indigo-50/50 transition flex items-center justify-between gap-2">
+                <input id="file-input-english" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-sm">🔤</span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-indigoDeep">英文分組名單</div>
+                    <div class="text-[10px] text-slate-500 truncate">點擊或拖曳 .xlsx / .xls / .csv</div>
+                  </div>
+                </div>
+                <span id="badge-english" class="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">0 人</span>
+              </div>
+              <div id="status-english" class="hidden px-2.5 pb-1.5 text-[10px] font-medium"></div>
+              <details class="border-t border-slate-200/70 bg-white">
+                <summary class="cursor-pointer px-2.5 py-1.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-50">檢視 / 手動編輯英文分組名單</summary>
+                <div class="p-2 pt-0">
+                  <textarea id="textarea-english" rows="4" placeholder="1,王小明,男,2&#10;90702,林安琪,女,"
+                    class="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 text-[11px] font-mono resize-y"></textarea>
+                </div>
+              </details>
+            </div>
+
+            <!-- 3. 數學分組名單上傳區 -->
+            <div class="rounded-2xl border border-slate-200/90 bg-slate-50/50 overflow-hidden">
+              <div id="dropzone-math" class="p-2.5 cursor-pointer hover:bg-indigo-50/50 transition flex items-center justify-between gap-2">
+                <input id="file-input-math" type="file" accept=".xlsx,.xls,.csv" class="hidden" />
+                <div class="flex items-center gap-2 min-w-0">
+                  <span class="text-sm">📐</span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-bold text-indigoDeep">數學分組名單</div>
+                    <div class="text-[10px] text-slate-500 truncate">點擊或拖曳 .xlsx / .xls / .csv</div>
+                  </div>
+                </div>
+                <span id="badge-math" class="shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600">0 人</span>
+              </div>
+              <div id="status-math" class="hidden px-2.5 pb-1.5 text-[10px] font-medium"></div>
+              <details class="border-t border-slate-200/70 bg-white">
+                <summary class="cursor-pointer px-2.5 py-1.5 text-[10px] font-semibold text-slate-500 hover:bg-slate-50">檢視 / 手動編輯數學分組名單</summary>
+                <div class="p-2 pt-0">
+                  <textarea id="textarea-math" rows="4" placeholder="2,李小華,女,&#10;90601,王建宏,男,"
+                    class="w-full p-2 rounded-lg border border-slate-200 bg-slate-50/60 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 text-[11px] font-mono resize-y"></textarea>
+                </div>
+              </details>
+            </div>
+
+            <div class="flex items-center justify-between text-[11px] text-slate-500 px-1">
+              <span id="student-count-badge">目前人數：0 人</span>
+              <span id="seat-capacity-badge">可用座位：30 格</span>
+            </div>
+          </div>
+
+          <hr class="border-slate-100" />
+
+          <!-- 演算法操作按鈕 -->
+          <div class="space-y-2.5">
+            <button id="generate-btn" type="button"
+              class="w-full py-3 px-4 rounded-2xl bg-indigoDeep hover:bg-indigoSoft active:scale-[0.99] text-white font-bold text-sm shadow-md shadow-indigoDeep/15 flex items-center justify-center gap-2 transition">
+              <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
+              </svg>
+              一鍵智慧排位
+            </button>
+
+            <!-- 確定原班座位按鍵（分組課以此版本為基準） -->
+            <button id="confirm-home-btn" type="button"
+              class="w-full py-2.5 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
+              </svg>
+              確定原班座位（鎖定供分組參照）
+            </button>
+            <div id="confirmed-home-badge" class="hidden text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5 text-center">
+              尚未確定原班座位版本
+            </div>
+
+            <!-- 鎖定目前座位表按鍵（原班 / 英文分組 / 數學分組 各自獨立） -->
+            <button id="toggle-plan-lock-btn" type="button"
+              class="w-full py-2.5 px-4 rounded-2xl bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition">
+              <svg id="plan-lock-icon" class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" />
+              </svg>
+              <span id="plan-lock-label">鎖定此座位表（切換不重排）</span>
+            </button>
+            <div id="plan-lock-badge" class="hidden text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-3 py-1.5 text-center">
+              🔒 已鎖定保護中，解除鎖定後才會重排
+            </div>
+
+            <!-- 列印與清除歷史操作列 -->
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <button id="print-btn" type="button"
+                class="py-2.5 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigoDeep font-bold text-xs border border-indigo-200 flex items-center justify-center gap-1.5 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                </svg>
+                列印 / 存成 PDF
+              </button>
+              <button id="clear-history-btn" type="button"
+                class="py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold text-xs border border-slate-200 flex items-center justify-center gap-1.5 transition">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                </svg>
+                清除歷史紀錄
+              </button>
+            </div>
+          </div>
+
+          <!-- 歷史狀態提示 -->
+          <div id="history-status-box" class="text-[11px] bg-slate-50 border border-slate-200/70 rounded-xl p-3 text-slate-600 leading-relaxed">
+            尚未記錄此班級類型的歷史座位。第一次排位後將自動記憶九宮格與鄰居關係。
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 折疊時出現的浮動展開按鈕 -->
+    <button id="expand-sidebar-floating" type="button" class="no-print hidden fixed left-3 bottom-4 z-40 px-4 py-2.5 rounded-2xl bg-indigoDeep text-white shadow-lg text-sm font-semibold items-center gap-2 hover:bg-indigoSoft transition">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M13 5l7 7-7 7M5 5l7 7-7 7" />
+      </svg>
+      展開設定面板
+    </button>
+
+    <!-- 右側座位表畫布 -->
+    <main id="canvas-panel" class="flex-1 min-w-0">
+      <div class="bg-white rounded-3xl shadow-sm border border-slate-200/80 p-4 sm:p-7">
+
+        <!-- 畫布頂部標題列 -->
+        <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-slate-200/80">
+          <div>
+            <div class="flex items-center gap-2 mb-1">
+              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigoDeep border border-indigo-100">
+                智慧輪替排位
+              </span>
+              <span id="canvas-plan-lock-pill" class="hidden inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                🔒 已鎖定保護中
+              </span>
+              <span id="canvas-date" class="text-xs text-slate-500"></span>
+            </div>
+            <h2 id="canvas-title" class="text-2xl sm:text-3xl font-bold text-indigoDeep tracking-tight">
+              908 - 原班座位表
+            </h2>
+          </div>
+
+          <!-- 右側檢視工具列（列印隱藏） -->
+          <div class="no-print flex flex-wrap items-center gap-2">
+            <button id="toggle-view-btn" type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-indigoDeep hover:bg-indigoSoft text-white border border-indigoDeep transition flex items-center gap-1.5 shadow-sm">
+              <span>視角：</span><strong id="view-mode-label">老師視角（講台在下）</strong>
+            </button>
+            <button id="toggle-gender-badge-btn" type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">
+              性別標示：顯示
+            </button>
+            <button id="toggle-zone-badge-btn" type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">
+              九宮格標籤：顯示
+            </button>
+            <button id="toggle-zone-border-btn" type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition">
+              九宮格邊界：顯示
+            </button>
+          </div>
+        </div>
+
+        <!-- 圖例與品質統計列 -->
+        <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 py-3">
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-mintSoft border border-mintBorder inline-block"></span>
+              🔒 原班保留生
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>
+              男
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-rose-400 inline-block"></span>
+              女
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-violet-100 border border-violet-300 inline-block"></span>
+              同性別遞補
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded seat-disabled border border-slate-300 inline-block"></span>
+              🚫 鎖定不排
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-amber-50 border-2 border-amber-400 inline-block"></span>
+              🔒 已鎖定學生
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3.5 h-3.5 rounded bg-rose-50 border-2 border-dashed border-rose-500 inline-block"></span>
+              不可相鄰警示
+            </span>
+          </div>
+
+          <div id="quality-banner" class="no-print hidden flex-wrap items-center gap-2 text-xs">
+            <span id="quality-conflict" class="px-2.5 py-1 rounded-lg font-semibold"></span>
+            <span id="quality-locked" class="px-2.5 py-1 rounded-lg font-semibold hidden bg-amber-50 text-amber-800 border border-amber-200"></span>
+            <span id="quality-checkerboard" class="px-2.5 py-1 rounded-lg font-semibold hidden"></span>
+            <span id="quality-gender" class="px-2.5 py-1 rounded-lg font-semibold hidden"></span>
+            <span id="quality-zone" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigoDeep font-semibold"></span>
+            <span id="quality-neighbor" class="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 font-semibold"></span>
+          </div>
+        </div>
+
+        <!-- 操作提示列 (列印隱藏) -->
+        <div class="no-print mb-3 px-3.5 py-2 rounded-xl bg-amberSoft/70 border border-amber-200/70 text-[12px] text-amber-900 flex flex-wrap items-center justify-between gap-2">
+          <span>💡 <strong>提示：</strong>拖曳或點擊兩格可交換；<strong>對座位按兩下可鎖定不排／解除鎖定</strong>。</span>
+          <span id="conflict-live-badge" class="hidden font-bold text-rose-700 bg-rose-100 px-2 py-0.5 rounded-md"></span>
+        </div>
+
+        <!-- 座位表畫布主體 -->
+        <div id="seating-grid-wrapper" class="flex flex-col gap-3">
+          <!-- 上方教室後方標示（老師視角時顯示） -->
+          <div id="rear-top" class="flex justify-center">
+            <div class="w-full sm:w-2/3 md:w-1/2 py-1.5 px-6 rounded-xl bg-slate-100 text-slate-500 text-center font-semibold tracking-widest text-xs border border-slate-200/80">
+              教　室　後　方
+            </div>
+          </div>
+
+          <!-- 上方講台（學生視角時顯示） -->
+          <div id="podium-top" class="hidden flex justify-center">
+            <div class="w-full sm:w-2/3 md:w-1/2 py-2.5 px-6 rounded-2xl bg-indigoDeep text-white text-center font-bold tracking-widest text-sm shadow-sm flex items-center justify-center gap-2">
+              <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z" />
+              </svg>
+              黑板 / 講台（學生視角）
+            </div>
+          </div>
+
+          <!-- 座位網格 -->
+          <div id="seating-grid" class="grid gap-2.5 sm:gap-3 w-full"></div>
+
+          <!-- 下方講台（老師視角時顯示，預設） -->
+          <div id="podium-bottom" class="flex justify-center mt-1">
+            <div class="w-full sm:w-3/4 md:w-2/3 py-3 px-6 rounded-2xl bg-indigoDeep text-white text-center font-bold tracking-widest text-sm shadow-md flex items-center justify-center gap-2 border-b-4 border-amber-400">
+              <svg class="w-4 h-4 text-amber-300" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M8 14v3m4-3v3m4-3v3M3 21h18M3 10h18M3 7l9-4 9 4M4 10h16v11H4V10z" />
+              </svg>
+              黑板 / 講台（老師視角）
+            </div>
+          </div>
+        </div>
+
+        <!-- 底部附註欄（可編輯，列印保留） -->
+        <div class="mt-6 pt-4 border-t border-slate-200/80">
+          <div class="flex items-center justify-between mb-1.5">
+            <label for="note-textarea" class="text-xs font-bold text-slate-600">備註 / 附註欄（可直接編輯，列印時保留）</label>
+            <span class="no-print text-[11px] text-slate-400">例如：值日生、視力調整、分組教室位置</span>
+          </div>
+          <textarea id="note-textarea" rows="2" placeholder="點擊此處輸入備註（例如：請同學於週五前完成座位調整；前排優先保留給視力需協助同學）..."
+            class="print-note-area w-full px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/25 text-xs sm:text-sm text-slate-700 resize-y"></textarea>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    //  全域狀態與常數
+    // =========================================================================
+    const STORAGE_PREFIX = 'smart_seating_v2_';
+
+    const state = {
+      className: '908',
+      planType: '原班座位表', // 原班座位表 | 英文分組座位表 | 數學分組座位表
+      rows: 6,
+      cols: 5,
+      checkerboard: false,
+      lockHomeStudents: true,
+      sameGenderFill: true, // 原位同性別遞補（男補男、女補女）
+      showGenderBadge: true,
+      teacherView: true, // 預設老師視角（黑板講台在下）
+      showZoneBadge: true,
+      showZoneBorder: true,
+      rosters: {
+        '原班座位表': '',
+        '英文分組座位表': '',
+        '數學分組座位表': '',
+      },
+      seats: [],
+      selectedIndex: null,
+      draggedIndex: null,
+      lastMetrics: null,
+    };
+
+    const ZONE_LABELS = ['左上', '中上', '右上', '左中', '正中', '右中', '左下', '中下', '右下'];
+    const ZONE_COLORS = [
+      'bg-rose-50 text-rose-700',
+      'bg-amber-50 text-amber-700',
+      'bg-lime-50 text-lime-700',
+      'bg-emerald-50 text-emerald-700',
+      'bg-sky-50 text-sky-700',
+      'bg-indigo-50 text-indigo-700',
+      'bg-violet-50 text-violet-700',
+      'bg-fuchsia-50 text-fuchsia-700',
+      'bg-slate-100 text-slate-700',
+    ];
+
+    // 預設三份完整範例名單（908班原班、英文分組、數學分組，含性別與不可相鄰）
+    const SAMPLE_DATA = {
+      '原班座位表': `1,王小明,男,2 5
+2,李小華,女,1
+3,陳美玲,女,4
+4,林志豪,男,3 8
+5,張雅婷,女,1
+6,黃冠宇,男,
+7,吳佩珊,女,12
+8,劉家瑋,男,4
+9,蔡宜君,女,
+10,楊子軒,男,11
+11,許佳穎,女,10
+12,鄭博元,男,7
+13,謝宛庭,女,
+14,郭承恩,男,15
+15,洪心怡,女,14
+16,曾俊傑,男,
+17,邱詩涵,女,18
+18,廖柏翰,男,17
+19,賴宥廷,男,
+20,徐語桐,女,21
+21,周品睿,男,20
+22,葉品岑,女,
+23,莊宇翔,男,24
+24,呂佳恩,女,23
+25,江宥辰,男,
+26,何羽彤,女,
+27,蕭亦凡,男,
+28,羅子晴,女,`,
+      '英文分組座位表': `1,王小明,男,2
+2,李小華,女,1
+3,陳美玲,女,
+5,張雅婷,女,
+7,吳佩珊,女,
+9,蔡宜君,女,
+11,許佳穎,女,
+13,謝宛庭,女,
+15,洪心怡,女,
+17,邱詩涵,女,
+19,賴宥廷,男,
+21,周品睿,男,
+23,莊宇翔,男,
+25,江宥辰,男,
+90702,林安琪,女,90708
+90705,張凱文,男,
+90708,陳宥嘉,男,90702
+90711,黃郁庭,女,
+90714,吳承勳,男,
+90719,劉品妍,女,
+90903,蔡宗翰,男,
+90906,楊采潔,女,
+90910,許景翔,男,
+90915,鄭羽希,女,
+90918,謝皓宇,男,
+90922,郭庭安,女,
+90925,洪睿澤,男,
+90927,曾品涵,女,`,
+      '數學分組座位表': `2,李小華,女,
+4,林志豪,男,8
+6,黃冠宇,男,
+8,劉家瑋,男,4
+10,楊子軒,男,
+12,鄭博元,男,
+14,郭承恩,男,
+16,曾俊傑,男,
+18,廖柏翰,男,
+20,徐語桐,女,
+22,葉品岑,女,
+24,呂佳恩,女,
+26,何羽彤,女,
+27,蕭亦凡,男,
+28,羅子晴,女,
+90601,王建宏,男,
+90604,李佳樺,女,90612
+90609,陳思穎,女,
+90612,林哲宇,男,90604
+90616,張家銘,男,
+90620,黃詩語,女,
+90623,吳昱辰,男,
+90502,劉語晨,女,
+90507,蔡政翰,男,
+90511,楊紫涵,女,
+90517,許柏宇,男,
+90521,鄭心瑜,女,
+90524,謝明哲,男,`,
+    };
+
+    // =========================================================================
+    //  DOM 快取
+    // =========================================================================
+    const el = {
+      classNameInput: document.getElementById('class-name-input'),
+      planTypeBtns: document.querySelectorAll('.plan-type-btn'),
+      crossCompareBar: document.getElementById('cross-compare-bar'),
+      crossCompareText: document.getElementById('cross-compare-text'),
+      rowsInput: document.getElementById('rows-input'),
+      colsInput: document.getElementById('cols-input'),
+      checkerboardToggle: document.getElementById('checkerboard-toggle'),
+      sameGenderWrapper: document.getElementById('same-gender-wrapper'),
+      sameGenderToggle: document.getElementById('same-gender-toggle'),
+      lockHomeWrapper: document.getElementById('lock-home-wrapper'),
+      lockHomeToggle: document.getElementById('lock-home-toggle'),
+      downloadTemplateBtn: document.getElementById('download-template-btn'),
+      loadSampleBtn: document.getElementById('load-sample-btn'),
+      dropzoneHome: document.getElementById('dropzone-home'),
+      dropzoneEnglish: document.getElementById('dropzone-english'),
+      dropzoneMath: document.getElementById('dropzone-math'),
+      fileInputHome: document.getElementById('file-input-home'),
+      fileInputEnglish: document.getElementById('file-input-english'),
+      fileInputMath: document.getElementById('file-input-math'),
+      badgeHome: document.getElementById('badge-home'),
+      badgeEnglish: document.getElementById('badge-english'),
+      badgeMath: document.getElementById('badge-math'),
+      statusHome: document.getElementById('status-home'),
+      statusEnglish: document.getElementById('status-english'),
+      statusMath: document.getElementById('status-math'),
+      textareaHome: document.getElementById('textarea-home'),
+      textareaEnglish: document.getElementById('textarea-english'),
+      textareaMath: document.getElementById('textarea-math'),
+      studentCountBadge: document.getElementById('student-count-badge'),
+      seatCapacityBadge: document.getElementById('seat-capacity-badge'),
+      generateBtn: document.getElementById('generate-btn'),
+      confirmHomeBtn: document.getElementById('confirm-home-btn'),
+      confirmedHomeBadge: document.getElementById('confirmed-home-badge'),
+      togglePlanLockBtn: document.getElementById('toggle-plan-lock-btn'),
+      planLockIcon: document.getElementById('plan-lock-icon'),
+      planLockLabel: document.getElementById('plan-lock-label'),
+      planLockBadge: document.getElementById('plan-lock-badge'),
+      canvasPlanLockPill: document.getElementById('canvas-plan-lock-pill'),
+      clearHistoryBtn: document.getElementById('clear-history-btn'),
+      printBtn: document.getElementById('print-btn'),
+      historyStatusBox: document.getElementById('history-status-box'),
+      canvasTitle: document.getElementById('canvas-title'),
+      canvasDate: document.getElementById('canvas-date'),
+      toggleViewBtn: document.getElementById('toggle-view-btn'),
+      viewModeLabel: document.getElementById('view-mode-label'),
+      toggleGenderBadgeBtn: document.getElementById('toggle-gender-badge-btn'),
+      toggleZoneBadgeBtn: document.getElementById('toggle-zone-badge-btn'),
+      toggleZoneBorderBtn: document.getElementById('toggle-zone-border-btn'),
+      qualityBanner: document.getElementById('quality-banner'),
+      qualityConflict: document.getElementById('quality-conflict'),
+      qualityLocked: document.getElementById('quality-locked'),
+      qualityCheckerboard: document.getElementById('quality-checkerboard'),
+      qualityGender: document.getElementById('quality-gender'),
+      qualityZone: document.getElementById('quality-zone'),
+      qualityNeighbor: document.getElementById('quality-neighbor'),
+      conflictLiveBadge: document.getElementById('conflict-live-badge'),
+      seatingGrid: document.getElementById('seating-grid'),
+      rearTop: document.getElementById('rear-top'),
+      podiumTop: document.getElementById('podium-top'),
+      podiumBottom: document.getElementById('podium-bottom'),
+      sidebarPanel: document.getElementById('sidebar-panel'),
+      toggleSidebarBtn: document.getElementById('toggle-sidebar-btn'),
+      expandSidebarFloating: document.getElementById('expand-sidebar-floating'),
+      toastContainer: document.getElementById('toast-container'),
+      confirmModal: document.getElementById('confirm-modal'),
+      confirmTitle: document.getElementById('confirm-title'),
+      confirmMessage: document.getElementById('confirm-message'),
+      confirmCancel: document.getElementById('confirm-cancel'),
+      confirmOk: document.getElementById('confirm-ok'),
+    };
+
+    const ROSTER_MAP = {
+      '原班座位表': { textarea: () => el.textareaHome, badge: () => el.badgeHome, status: () => el.statusHome },
+      '英文分組座位表': { textarea: () => el.textareaEnglish, badge: () => el.badgeEnglish, status: () => el.statusEnglish },
+      '數學分組座位表': { textarea: () => el.textareaMath, badge: () => el.badgeMath, status: () => el.statusMath },
+    };
+
+    // =========================================================================
+    //  Toast 通知與自訂 Confirm Modal
+    // =========================================================================
+    function showToast(message, type = 'info') {
+      const colors = {
+        success: 'bg-emerald-600 text-white border-emerald-700',
+        warning: 'bg-amber-500 text-white border-amber-600',
+        error: 'bg-rose-600 text-white border-rose-700',
+        info: 'bg-indigoDeep text-white border-slate-700',
+      };
+      const toast = document.createElement('div');
+      toast.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-lg border text-xs sm:text-sm font-medium transition-all duration-300 translate-y-2 opacity-0 ${colors[type] || colors.info}`;
+      toast.textContent = message;
+      el.toastContainer.appendChild(toast);
+      requestAnimationFrame(() => {
+        toast.classList.remove('translate-y-2', 'opacity-0');
+      });
+      setTimeout(() => {
+        toast.classList.add('opacity-0', 'translate-y-2');
+        setTimeout(() => toast.remove(), 300);
+      }, 3600);
+    }
+
+    function showConfirm(title, message) {
+      return new Promise((resolve) => {
+        el.confirmTitle.textContent = title;
+        el.confirmMessage.textContent = message;
+        el.confirmModal.classList.remove('hidden');
+        el.confirmModal.classList.add('flex');
+
+        const cleanup = (result) => {
+          el.confirmModal.classList.add('hidden');
+          el.confirmModal.classList.remove('flex');
+          el.confirmOk.removeEventListener('click', onOk);
+          el.confirmCancel.removeEventListener('click', onCancel);
+          resolve(result);
+        };
+        const onOk = () => cleanup(true);
+        const onCancel = () => cleanup(false);
+        el.confirmOk.addEventListener('click', onOk);
+        el.confirmCancel.addEventListener('click', onCancel);
+      });
+    }
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    // =========================================================================
+    //  名單解析（支援性別欄位與相容舊版 3 欄格式）
+    // =========================================================================
+    function normalizeGender(raw) {
+      if (!raw) return '';
+      const s = String(raw).trim().toLowerCase();
+      if (['男', '男生', 'm', 'male', 'boy', '1'].includes(s)) return '男';
+      if (['女', '女生', 'f', 'female', 'girl', '2'].includes(s)) return '女';
+      return '';
+    }
+
+    function parseStudents(text) {
+      const lines = (text || '').split(/\r?\n/);
+      const list = [];
+      const seen = new Set();
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const parts = line.split(/[,，]/).map(s => s.trim());
+        if (parts.length < 2) continue;
+
+        const id = parts[0];
+        const name = parts[1];
+        if (!id || !name || seen.has(id)) continue;
+        seen.add(id);
+
+        let gender = '';
+        let avoidRaw = '';
+        if (parts.length >= 4) {
+          gender = normalizeGender(parts[2]);
+          avoidRaw = parts.slice(3).join(' ');
+        } else if (parts.length === 3) {
+          const maybeGender = normalizeGender(parts[2]);
+          if (maybeGender) gender = maybeGender;
+          else avoidRaw = parts[2];
+        }
+
+        const avoid = avoidRaw
+          .split(/[\s、,，;；/]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+
+        list.push({ id, name, gender, avoid });
+      }
+      return list;
+    }
+
+    // =========================================================================
+    //  強化版 Excel / CSV 匯入引擎
+    //  - 支援 SheetJS (.xlsx / .xls) 與原生 CSV (UTF-8 / 自動偵測 Big5)
+    //  - 自動掃描前 10 列跳過標題列/空白列
+    // =========================================================================
+    function parseCsvLine(line) {
+      const result = [];
+      let current = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (ch === '"') {
+          if (inQuotes && line[i + 1] === '"') {
+            current += '"';
+            i++;
+          } else {
+            inQuotes = !inQuotes;
+          }
+        } else if ((ch === ',' || ch === '\t') && !inQuotes) {
+          result.push(current.trim());
+          current = '';
+        } else {
+          current += ch;
+        }
+      }
+      result.push(current.trim());
+      return result;
+    }
+
+    function decodeCsvBuffer(arrayBuffer) {
+      // 先嘗試 UTF-8 嚴格解碼，若有亂碼或失敗則改用 Big5 (繁體中文 Excel 常見編碼)
+      try {
+        const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+        return utf8Decoder.decode(arrayBuffer);
+      } catch (e) {
+        try {
+          const big5Decoder = new TextDecoder('big5');
+          return big5Decoder.decode(arrayBuffer);
+        } catch (e2) {
+          return new TextDecoder('utf-8').decode(arrayBuffer);
+        }
+      }
+    }
+
+    function extractStudentsFromRows(rows) {
+      if (!rows || rows.length === 0) {
+        return { lines: [], error: '檔案中沒有讀取到任何資料列。' };
+      }
+
+      // 關鍵字群組
+      const kwClass = ['班級', '班別', '原班', 'class'];
+      const kwSeat = ['座號', '號碼', '編號', '學號', 'id', 'no'];
+      const kwName = ['姓名', '學生姓名', '名字', 'name'];
+      const kwGender = ['性別', 'sex', 'gender'];
+      const kwAvoid = ['不可相鄰', '不能坐一起', '不可', '黑名單', '避開', '鄰', 'avoid'];
+
+      const matchAny = (cellStr, kws) => {
+        const lower = cellStr.toLowerCase();
+        return kws.some(k => lower.includes(k));
+      };
+
+      // 掃描前 10 列尋找真正的表頭列
+      let headerRowIndex = -1;
+      for (let r = 0; r < Math.min(10, rows.length); r++) {
+        const row = rows[r];
+        if (!row || !Array.isArray(row)) continue;
+        const cells = row.map(c => String(c ?? '').trim()).filter(Boolean);
+        if (cells.length < 2) continue;
+        let hitCount = 0;
+        if (cells.some(c => matchAny(c, kwName))) hitCount += 2;
+        if (cells.some(c => matchAny(c, kwSeat))) hitCount += 1;
+        if (cells.some(c => matchAny(c, kwClass))) hitCount += 1;
+        if (cells.some(c => matchAny(c, kwGender))) hitCount += 1;
+        if (cells.some(c => matchAny(c, kwAvoid))) hitCount += 1;
+        if (hitCount >= 2) {
+          headerRowIndex = r;
+          break;
+        }
+      }
+
+      let idxClass = -1;
+      let idxSeat = -1;
+      let idxName = -1;
+      let idxGender = -1;
+      let idxAvoid = -1;
+      let startRow = 0;
+
+      if (headerRowIndex >= 0) {
+        startRow = headerRowIndex + 1;
+        const headerCells = rows[headerRowIndex].map(c => String(c ?? '').trim());
+        headerCells.forEach((h, i) => {
+          if (!h) return;
+          if (idxClass === -1 && matchAny(h, kwClass)) idxClass = i;
+          else if (idxSeat === -1 && matchAny(h, kwSeat)) idxSeat = i;
+          else if (idxName === -1 && matchAny(h, kwName)) idxName = i;
+          else if (idxGender === -1 && matchAny(h, kwGender)) idxGender = i;
+          else if (idxAvoid === -1 && matchAny(h, kwAvoid)) idxAvoid = i;
+        });
+      } else {
+        // 找不到表頭時，自動跳過空白/單欄標題列，依欄位數量推斷順序
+        for (let r = 0; r < rows.length; r++) {
+          const nonEmpty = (rows[r] || []).filter(c => String(c ?? '').trim() !== '').length;
+          if (nonEmpty >= 2) {
+            startRow = r;
+            break;
+          }
+        }
+        const maxCols = Math.max(...rows.slice(startRow, startRow + 5).map(r => (r || []).length));
+        if (maxCols >= 5) {
+          idxClass = 0; idxSeat = 1; idxName = 2; idxGender = 3; idxAvoid = 4;
+        } else if (maxCols === 4) {
+          // 判斷第 3 欄是否為性別
+          const sampleCol2 = rows.slice(startRow, startRow + 5).some(r => normalizeGender(r?.[2]) !== '');
+          if (sampleCol2) {
+            idxSeat = 0; idxName = 1; idxGender = 2; idxAvoid = 3;
+          } else {
+            idxClass = 0; idxSeat = 1; idxName = 2; idxAvoid = 3;
+          }
+        } else if (maxCols === 3) {
+          const sampleCol2 = rows.slice(startRow, startRow + 5).some(r => normalizeGender(r?.[2]) !== '');
+          idxSeat = 0; idxName = 1;
+          if (sampleCol2) idxGender = 2;
+          else idxAvoid = 2;
+        } else {
+          idxSeat = 0; idxName = 1;
+        }
+      }
+
+      const lines = [];
+      for (let r = startRow; r < rows.length; r++) {
+        const row = rows[r];
+        if (!row || row.every(c => String(c ?? '').trim() === '')) continue;
+
+        const clsVal = idxClass >= 0 ? String(row[idxClass] ?? '').trim() : '';
+        const seatVal = idxSeat >= 0 ? String(row[idxSeat] ?? '').trim() : '';
+        const nameVal = idxName >= 0 ? String(row[idxName] ?? '').trim() : '';
+        const genderVal = idxGender >= 0 ? normalizeGender(row[idxGender]) : '';
+        const avoidVal = idxAvoid >= 0 ? String(row[idxAvoid] ?? '').trim() : '';
+
+        if (!nameVal) continue;
+        // 避免誤讀到重複表頭列
+        if (['姓名', '學生姓名', 'name'].includes(nameVal.toLowerCase())) continue;
+
+        let idVal = seatVal;
+        if (clsVal && seatVal && !seatVal.startsWith(clsVal)) {
+          const padded = /^\d$/.test(seatVal) ? '0' + seatVal : seatVal;
+          idVal = `${clsVal}${padded}`;
+        } else if (!idVal) {
+          idVal = String(lines.length + 1);
+        }
+
+        lines.push(`${idVal},${nameVal},${genderVal},${avoidVal}`);
+      }
+
+      if (lines.length === 0) {
+        return { lines: [], error: '未能解析出有效學生資料，請確認檔案包含「座號」與「姓名」欄位。' };
+      }
+      return { lines, error: null };
+    }
+
+    function setInlineStatus(targetPlanType, message, isError = false) {
+      const statusEl = ROSTER_MAP[targetPlanType].status();
+      statusEl.textContent = message;
+      statusEl.className = `px-2.5 pb-2 text-[11px] font-semibold ${isError ? 'text-rose-600' : 'text-emerald-700'}`;
+      statusEl.classList.remove('hidden');
+    }
+
+    function handleRosterFile(file, targetPlanType) {
+      if (!file) return;
+      const lowerName = file.name.toLowerCase();
+      const isCsv = lowerName.endsWith('.csv');
+      const isExcel = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls');
+
+      if (!isCsv && !isExcel) {
+        const msg = '不支援的檔案格式，請上傳 .xlsx、.xls 或 .csv 檔案。';
+        setInlineStatus(targetPlanType, `⚠ ${msg}`, true);
+        showToast(msg, 'error');
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onerror = () => {
+        const msg = '讀取檔案失敗，請確認檔案未開啟中或損毀。';
+        setInlineStatus(targetPlanType, `⚠ ${msg}`, true);
+        showToast(msg, 'error');
+      };
+
+      reader.onload = (e) => {
+        try {
+          let rows = [];
+          if (isCsv) {
+            const text = decodeCsvBuffer(e.target.result);
+            rows = text.split(/\r?\n/).map(line => parseCsvLine(line));
+          } else {
+            if (typeof XLSX === 'undefined') {
+              const msg = 'Excel 元件尚未載入完成（可能是網路阻擋），請改存為 .csv 檔上傳或直接貼上文字。';
+              setInlineStatus(targetPlanType, `⚠ ${msg}`, true);
+              showToast(msg, 'error');
+              return;
+            }
+            const data = new Uint8Array(e.target.result);
+            const workbook = XLSX.read(data, { type: 'array' });
+            const firstSheetName = workbook.SheetNames[0];
+            if (!firstSheetName) {
+              throw new Error('活頁簿中找不到工作表。');
+            }
+            const worksheet = workbook.Sheets[firstSheetName];
+            rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
+          }
+
+          const { lines, error } = extractStudentsFromRows(rows);
+          if (error) {
+            setInlineStatus(targetPlanType, `⚠ ${error}`, true);
+            showToast(`「${targetPlanType}」匯入失敗：${error}`, 'warning');
+            return;
+          }
+
+          const joined = lines.join('\n');
+          state.rosters[targetPlanType] = joined;
+          ROSTER_MAP[targetPlanType].textarea().value = joined;
+
+          setInlineStatus(targetPlanType, `✓ 成功匯入 ${lines.length} 人（${file.name}）`, false);
+          updateRosterBadges();
+          updateCounters();
+          showToast(`成功匯入 ${lines.length} 人至「${targetPlanType}」！`, 'success');
+
+          // 若正好是目前檢視的座位表，立即執行排位預覽
+          if (state.planType === targetPlanType) {
+            runSmartSeating();
+          }
+        } catch (err) {
+          console.error('Import Error:', err);
+          const msg = `解析失敗：${err.message || '檔案格式異常'}`;
+          setInlineStatus(targetPlanType, `⚠ ${msg}`, true);
+          showToast(msg, 'error');
+        }
+      };
+
+      reader.readAsArrayBuffer(file);
+    }
+
+    // =========================================================================
+    //  localStorage 歷史與原班座位表紀錄
+    // =========================================================================
+    function getHistoryKey(planType = state.planType) {
+      return `${STORAGE_PREFIX}${state.className}_${planType}`;
+    }
+
+    function getHomeLayoutKey() {
+      return `${STORAGE_PREFIX}${state.className}_home_layout`;
+    }
+
+    function getConfirmedHomeLayoutKey() {
+      return `${STORAGE_PREFIX}${state.className}_confirmed_home_layout`;
+    }
+
+    function getLockedPlanKey(planType = state.planType) {
+      return `${STORAGE_PREFIX}${state.className}_${planType}_locked_layout`;
+    }
+
+    function loadConfirmedHomeLayout() {
+      try {
+        const raw = localStorage.getItem(getConfirmedHomeLayoutKey());
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.seats)) return parsed;
+        }
+      } catch {}
+      return null;
+    }
+
+    function confirmCurrentHomeLayout() {
+      const placedCount = state.seats.filter(s => s.student).length;
+      if (placedCount === 0) {
+        showToast('目前原班座位表還是空的，請先排位後再按「確定」。', 'warning');
+        return;
+      }
+      if (state.planType !== '原班座位表') {
+        showToast('請先切換到「原班座位表」再確定原班基準。', 'warning');
+        return;
+      }
+      const now = Date.now();
+      localStorage.setItem(getConfirmedHomeLayoutKey(), JSON.stringify({
+        confirmedAt: now,
+        rows: state.rows,
+        cols: state.cols,
+        seats: state.seats,
+      }));
+      localStorage.setItem(getHomeLayoutKey(), JSON.stringify(state.seats));
+      updateConfirmedHomeUI();
+      showToast(`已確定原班座位表（共 ${placedCount} 人）！分組課將以此版本為基準。`, 'success');
+    }
+
+    function updateConfirmedHomeUI() {
+      if (!el.confirmedHomeBadge) return;
+      const confirmed = loadConfirmedHomeLayout();
+      if (confirmed && Array.isArray(confirmed.seats)) {
+        const d = new Date(confirmed.confirmedAt);
+        const timeStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const count = confirmed.seats.filter(s => s.student).length;
+        el.confirmedHomeBadge.textContent = `✓ 已確定原班基準（${timeStr}，${count} 人）`;
+        el.confirmedHomeBadge.classList.remove('hidden');
+      } else {
+        el.confirmedHomeBadge.textContent = '尚未確定原班座位版本';
+        el.confirmedHomeBadge.classList.add('hidden');
+      }
+    }
+
+    function loadLockedPlan(planType = state.planType) {
+      try {
+        const raw = localStorage.getItem(getLockedPlanKey(planType));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.seats)) return parsed;
+        }
+      } catch {}
+      return null;
+    }
+
+    function isPlanLocked(planType = state.planType) {
+      return !!loadLockedPlan(planType);
+    }
+
+    function saveLockedPlan(planType = state.planType, seats = state.seats) {
+      const now = Date.now();
+      localStorage.setItem(getLockedPlanKey(planType), JSON.stringify({
+        lockedAt: now,
+        rows: state.rows,
+        cols: state.cols,
+        seats,
+      }));
+    }
+
+    function toggleCurrentPlanLock() {
+      const locked = loadLockedPlan(state.planType);
+      if (locked) {
+        localStorage.removeItem(getLockedPlanKey(state.planType));
+        updatePlanLockUI();
+        showToast(`已解除「${state.planType}」鎖定，現在可以重新排位或微調！`, 'info');
+      } else {
+        const placedCount = state.seats.filter(s => s.student).length;
+        if (placedCount === 0) {
+          showToast('目前座位表還是空的，請先排位後再鎖定。', 'warning');
+          return;
+        }
+        saveLockedPlan(state.planType, state.seats);
+        if (state.planType === '原班座位表') {
+          localStorage.setItem(getConfirmedHomeLayoutKey(), JSON.stringify({
+            confirmedAt: Date.now(),
+            rows: state.rows,
+            cols: state.cols,
+            seats: state.seats,
+          }));
+          updateConfirmedHomeUI();
+        }
+        updatePlanLockUI();
+        showToast(`已鎖定「${state.planType}」（共 ${placedCount} 人）！切換時將不會自動變動。`, 'success');
+      }
+    }
+
+    function updatePlanLockUI() {
+      const locked = loadLockedPlan(state.planType);
+      if (locked) {
+        const d = new Date(locked.lockedAt);
+        const timeStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        el.togglePlanLockBtn.className = 'w-full py-2.5 px-4 rounded-2xl bg-amber-500 hover:bg-amber-600 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition';
+        el.planLockLabel.textContent = '解除鎖定（允許重新排位）';
+        el.planLockBadge.textContent = `🔒 已鎖定保護中（${timeStr}），切換不重排`;
+        el.planLockBadge.classList.remove('hidden');
+        el.canvasPlanLockPill.classList.remove('hidden');
+        el.generateBtn.classList.add('opacity-60');
+      } else {
+        el.togglePlanLockBtn.className = 'w-full py-2.5 px-4 rounded-2xl bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white font-bold text-sm shadow-sm flex items-center justify-center gap-2 transition';
+        el.planLockLabel.textContent = '鎖定此座位表（切換不重排）';
+        el.planLockBadge.classList.add('hidden');
+        el.canvasPlanLockPill.classList.add('hidden');
+        el.generateBtn.classList.remove('opacity-60');
+      }
+    }
+
+    function loadHistory(planType = state.planType) {
+      try {
+        const raw = localStorage.getItem(getHistoryKey(planType));
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function saveHistory(seats, planType = state.planType) {
+      try {
+        const record = {};
+        seats.forEach((seat) => {
+          if (!seat.student) return;
+          const neighbors = getNeighborIndices(seat.r, seat.c, state.rows, state.cols)
+            .map(idx => seats[idx]?.student?.id)
+            .filter(Boolean);
+          record[seat.student.id] = {
+            zone: getZoneIndex(seat.r, seat.c, state.rows, state.cols),
+            neighbors,
+          };
+        });
+        localStorage.setItem(getHistoryKey(planType), JSON.stringify({
+          updatedAt: Date.now(),
+          record,
+        }));
+        if (planType === '原班座位表') {
+          localStorage.setItem(getHomeLayoutKey(), JSON.stringify(seats));
+        }
+        updateHistoryStatusUI();
+      } catch (e) {
+        console.warn('儲存歷史失敗:', e);
+      }
+    }
+
+    function loadHomeLayout() {
+      const confirmed = loadConfirmedHomeLayout();
+      if (confirmed && Array.isArray(confirmed.seats)) {
+        return confirmed.seats;
+      }
+      try {
+        const raw = localStorage.getItem(getHomeLayoutKey());
+        return raw ? JSON.parse(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+
+    function updateHistoryStatusUI() {
+      const history = loadHistory();
+      if (!history || !history.record) {
+        el.historyStatusBox.innerHTML = `尚未記錄 <strong>${escapeHtml(state.className)} - ${escapeHtml(state.planType)}</strong> 的歷史座位。第一次排位後將自動記憶九宮格與鄰居關係。`;
+        return;
+      }
+      const d = new Date(history.updatedAt);
+      const timeStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const count = Object.keys(history.record).length;
+      el.historyStatusBox.innerHTML = `✅ 已記憶上次排位（<strong>${timeStr}</strong>，共 <strong>${count}</strong> 人）。再次一鍵排位時將自動輪替九宮格與鄰居！`;
+    }
+
+    // =========================================================================
+    //  幾何與工具函式
+    // =========================================================================
+    function getZoneIndex(r, c, rows, cols) {
+      const zr = Math.min(2, Math.floor((r * 3) / rows));
+      const zc = Math.min(2, Math.floor((c * 3) / cols));
+      return zr * 3 + zc;
+    }
+
+    function getNeighborIndices(r, c, rows, cols) {
+      const res = [];
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          if (dr === 0 && dc === 0) continue;
+          const nr = r + dr;
+          const nc = c + dc;
+          if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+            res.push(nr * cols + nc);
+          }
+        }
+      }
+      return res;
+    }
+
+    function shuffleArray(arr) {
+      const a = arr.slice();
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    }
+
+    function buildEmptySeats(rows, cols) {
+      const seats = [];
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          seats.push({
+            r,
+            c,
+            disabled: false,
+            locked: false,
+            student: null,
+            vacatedGender: '',
+            vacatedName: '',
+          });
+        }
+      }
+      return seats;
+    }
+
+    // =========================================================================
+    //  名單人數標籤與交互比對
+    // =========================================================================
+    function updateRosterBadges() {
+      const homeList = parseStudents(state.rosters['原班座位表']);
+      const engList = parseStudents(state.rosters['英文分組座位表']);
+      const mathList = parseStudents(state.rosters['數學分組座位表']);
+
+      el.badgeHome.textContent = `${homeList.length} 人`;
+      el.badgeEnglish.textContent = `${engList.length} 人`;
+      el.badgeMath.textContent = `${mathList.length} 人`;
+
+      [
+        { badge: el.badgeHome, count: homeList.length },
+        { badge: el.badgeEnglish, count: engList.length },
+        { badge: el.badgeMath, count: mathList.length },
+      ].forEach(({ badge, count }) => {
+        if (count > 0) {
+          badge.className = 'shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800';
+        } else {
+          badge.className = 'shrink-0 text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-200 text-slate-600';
+        }
+      });
+
+      // 分組課交互比對摘要
+      if (state.planType !== '原班座位表') {
+        const currentList = parseStudents(state.rosters[state.planType]);
+        const homeIds = new Set(homeList.map(h => h.id));
+        const homeNames = new Set(homeList.map(h => h.name));
+        let retained = 0;
+        let external = 0;
+        currentList.forEach(s => {
+          if (homeIds.has(s.id) || homeNames.has(s.name)) retained++;
+          else external++;
+        });
+        el.crossCompareText.textContent = `原班留任 ${retained} 人｜外班加入 ${external} 人`;
+        el.crossCompareBar.classList.remove('hidden');
+      } else {
+        el.crossCompareBar.classList.add('hidden');
+      }
+    }
+
+    function updateCounters() {
+      const students = parseStudents(state.rosters[state.planType]);
+      const enabledSeats = state.seats.filter(s => !s.disabled).length;
+      el.studentCountBadge.textContent = `目前人數：${students.length} 人`;
+      el.seatCapacityBadge.textContent = `可用座位：${enabledSeats} 格`;
+      if (students.length > enabledSeats) {
+        el.seatCapacityBadge.classList.add('text-rose-600', 'font-bold');
+      } else {
+        el.seatCapacityBadge.classList.remove('text-rose-600', 'font-bold');
+      }
+    }
+
+    // =========================================================================
+    //  衝突檢測與評分演算法
+    // =========================================================================
+    function findConflicts(seats, rows, cols) {
+      const conflictSeatIndices = new Set();
+      let pairCount = 0;
+
+      for (let i = 0; i < seats.length; i++) {
+        const sA = seats[i];
+        if (!sA.student) continue;
+        const nIndices = getNeighborIndices(sA.r, sA.c, rows, cols);
+        for (const j of nIndices) {
+          if (j <= i) continue;
+          const sB = seats[j];
+          if (!sB.student) continue;
+          const aAvoidsB = sA.student.avoid.includes(sB.student.id) || sA.student.avoid.includes(sB.student.name);
+          const bAvoidsA = sB.student.avoid.includes(sA.student.id) || sB.student.avoid.includes(sA.student.name);
+          if (aAvoidsB || bAvoidsA) {
+            conflictSeatIndices.add(i);
+            conflictSeatIndices.add(j);
+            pairCount++;
+          }
+        }
+      }
+
+      return { conflictSeatIndices, pairCount };
+    }
+
+    function scorePlacement(seats, rows, cols, historyRecord, useCheckerboard = false) {
+      let penalty = 0;
+      let conflictPairs = 0;
+      let zoneSame = 0;
+      let zoneTotal = 0;
+      let neighborSame = 0;
+      let neighborTotal = 0;
+      let orthogonalPairs = 0;
+      let alternatePairs = 0;
+
+      for (let i = 0; i < seats.length; i++) {
+        const sA = seats[i];
+        if (!sA.student) continue;
+
+        // 計算上下左右相鄰（供梅花座男女交錯率統計）
+        const orthoOffsets = [[0, 1], [1, 0]];
+        for (const [dr, dc] of orthoOffsets) {
+          const nr = sA.r + dr;
+          const nc = sA.c + dc;
+          if (nr < rows && nc < cols) {
+            const sB = seats[nr * cols + nc];
+            if (sB && sB.student && sA.student.gender && sB.student.gender) {
+              orthogonalPairs++;
+              if (sA.student.gender !== sB.student.gender) {
+                alternatePairs++;
+              } else if (useCheckerboard) {
+                penalty += 300;
+              }
+            }
+          }
+        }
+
+        const nIndices = getNeighborIndices(sA.r, sA.c, rows, cols);
+        const currentNeighborIds = [];
+
+        for (const j of nIndices) {
+          const sB = seats[j];
+          if (!sB.student) continue;
+          currentNeighborIds.push(sB.student.id);
+
+          if (j > i) {
+            const aAvoidsB = sA.student.avoid.includes(sB.student.id) || sA.student.avoid.includes(sB.student.name);
+            const bAvoidsA = sB.student.avoid.includes(sA.student.id) || sB.student.avoid.includes(sA.student.name);
+            if (aAvoidsB || bAvoidsA) {
+              conflictPairs++;
+              penalty += 10000;
+            }
+          }
+        }
+
+        if (historyRecord && historyRecord[sA.student.id]) {
+          const prev = historyRecord[sA.student.id];
+          const currZone = getZoneIndex(sA.r, sA.c, rows, cols);
+          zoneTotal++;
+          if (currZone === prev.zone) {
+            zoneSame++;
+            penalty += 120;
+          }
+          const prevSet = new Set(prev.neighbors || []);
+          for (const nId of currentNeighborIds) {
+            neighborTotal++;
+            if (prevSet.has(nId)) {
+              neighborSame++;
+              penalty += 35;
+            }
+          }
+        }
+      }
+
+      const zoneChangeRate = zoneTotal > 0 ? Math.round(((zoneTotal - zoneSame) / zoneTotal) * 100) : null;
+      const neighborChangeRate = neighborTotal > 0 ? Math.round(((neighborTotal - neighborSame) / neighborTotal) * 100) : null;
+      const alternateRate = orthogonalPairs > 0 ? Math.round((alternatePairs / orthogonalPairs) * 100) : null;
+      return { penalty, conflictPairs, zoneChangeRate, neighborChangeRate, alternateRate };
+    }
+
+    // =========================================================================
+    //  核心一鍵排位（原班九宮格輪替 + 分組嚴格鎖定 + 原位同性別遞補）
+    // =========================================================================
+    function runSmartSeating() {
+      if (isPlanLocked(state.planType)) {
+        showToast(`「${state.planType}」目前已鎖定！請先按「解除鎖定」後再重新排位。`, 'warning');
+        return;
+      }
+      const students = parseStudents(state.rosters[state.planType]);
+      if (students.length === 0) {
+        showToast('請先匯入名單或點擊「載入三份範例」！', 'warning');
+        return;
+      }
+
+      const rows = state.rows;
+      const cols = state.cols;
+
+      const isGrouping = state.planType !== '原班座位表';
+
+      // 分組課時，一律先清空所有非「鎖定不排」格子的學生與鎖定，避免上一個分組/原班的暫存卡住原班位置
+      const baseSeats = state.seats.map(s => ({
+        ...s,
+        student: (!isGrouping && s.locked) ? s.student : null,
+        locked: (!isGrouping && s.locked) ? true : false,
+        vacatedGender: '',
+        vacatedName: '',
+      }));
+
+      const lockedIds = new Set();
+      baseSeats.forEach(s => {
+        if (s.locked && s.student) lockedIds.add(s.student.id);
+      });
+
+      let homeRetainedCount = 0;
+
+      // 分組課時：嚴格參照「已確定的原班座位表」（若未確定則參照原班最後座位表）
+      if (isGrouping) {
+        const homeLayout = loadHomeLayout();
+        const homeRoster = parseStudents(state.rosters['原班座位表']);
+        const homeRosterIds = new Set(homeRoster.map(h => String(h.id).trim()));
+        const homeRosterNames = new Set(homeRoster.map(h => String(h.name).trim()));
+
+        if (homeLayout && Array.isArray(homeLayout)) {
+          const homeMapById = new Map();
+          const homeMapByName = new Map();
+          homeLayout.forEach(hs => {
+            if (hs.student) {
+              homeMapById.set(String(hs.student.id).trim(), hs);
+              homeMapByName.set(String(hs.student.name).trim(), hs);
+            }
+          });
+
+          // 1. 鎖定留任原班生：優先依原班座標直接放回原位
+          if (state.lockHomeStudents) {
+            for (const st of students) {
+              if (lockedIds.has(st.id)) continue;
+              const sid = String(st.id).trim();
+              const sname = String(st.name).trim();
+              const match = homeMapById.get(sid) || homeMapByName.get(sname);
+              if (!match) continue;
+
+              const isHomeMember = homeRoster.length === 0
+                || homeRosterIds.has(sid)
+                || homeRosterNames.has(sname)
+                || true;
+              if (!isHomeMember) continue;
+
+              if (match.r < rows && match.c < cols) {
+                const targetIdx = match.r * cols + match.c;
+                const targetSeat = baseSeats[targetIdx];
+                if (targetSeat && !targetSeat.disabled && !targetSeat.student) {
+                  targetSeat.student = { ...st, isHomeRetained: true, isExternal: false };
+                  targetSeat.locked = true;
+                  lockedIds.add(st.id);
+                  homeRetainedCount++;
+                }
+              }
+            }
+          }
+
+          // 2. 記錄「離開的原班同學」留下的空位性別與姓名（供同性別遞補）
+          homeLayout.forEach(hs => {
+            if (!hs.student || hs.r >= rows || hs.c >= cols) return;
+            const targetIdx = hs.r * cols + hs.c;
+            const targetSeat = baseSeats[targetIdx];
+            if (targetSeat && !targetSeat.disabled && !targetSeat.student) {
+              targetSeat.vacatedGender = hs.student.gender || '';
+              targetSeat.vacatedName = hs.student.name || '';
+            }
+          });
+        } else {
+          showToast('尚未產生過「原班座位表」，將先為本組排位。建議先切回原班排位一次！', 'info');
+        }
+      } else {
+        baseSeats.forEach(s => {
+          if (s.student) {
+            s.student.isHomeRetained = false;
+            s.student.isExternal = false;
+          }
+        });
+      }
+
+      const unplaced = students.filter(st => !lockedIds.has(st.id));
+      const freeIndices = baseSeats
+        .map((s, idx) => (!s.disabled && !s.student ? idx : -1))
+        .filter(idx => idx !== -1);
+
+      if (unplaced.length > freeIndices.length) {
+        showToast(`可用座位不足！尚有 ${unplaced.length} 人待排，僅剩 ${freeIndices.length} 個空位。`, 'error');
+        return;
+      }
+
+      const historyObj = loadHistory();
+      const historyRecord = historyObj ? historyObj.record : null;
+      const useSameGender = isGrouping && state.sameGenderFill;
+
+      let bestSeats = null;
+      let bestScore = null;
+      const ITERATIONS = 260;
+
+      for (let t = 0; t < ITERATIONS; t++) {
+        const cand = baseSeats.map(s => ({ ...s, student: s.student ? { ...s.student } : null }));
+        const shuffledIdx = shuffleArray(freeIndices);
+        const shuffledSt = shuffleArray(unplaced);
+
+        if (useSameGender) {
+          // 分組課：原位同性別遞補（男補男、女補女）
+          const maleSlots = [];
+          const femaleSlots = [];
+          const otherSlots = [];
+          shuffledIdx.forEach(idx => {
+            const og = cand[idx].vacatedGender;
+            if (og === '男') maleSlots.push(idx);
+            else if (og === '女') femaleSlots.push(idx);
+            else otherSlots.push(idx);
+          });
+
+          const males = shuffledSt.filter(s => s.gender === '男');
+          const females = shuffledSt.filter(s => s.gender === '女');
+          const others = shuffledSt.filter(s => s.gender !== '男' && s.gender !== '女');
+
+          const remSt = [];
+          const remSlots = [];
+
+          const mCount = Math.min(males.length, maleSlots.length);
+          for (let k = 0; k < mCount; k++) {
+            cand[maleSlots[k]].student = { ...males[k], isHomeRetained: false, isExternal: true };
+          }
+          remSt.push(...males.slice(mCount));
+          remSlots.push(...maleSlots.slice(mCount));
+
+          const fCount = Math.min(females.length, femaleSlots.length);
+          for (let k = 0; k < fCount; k++) {
+            cand[femaleSlots[k]].student = { ...females[k], isHomeRetained: false, isExternal: true };
+          }
+          remSt.push(...females.slice(fCount));
+          remSlots.push(...femaleSlots.slice(fCount));
+
+          remSt.push(...others);
+          remSlots.push(...otherSlots);
+          const remSlotsShuffled = shuffleArray(remSlots);
+          for (let k = 0; k < remSt.length; k++) {
+            cand[remSlotsShuffled[k]].student = { ...remSt[k], isHomeRetained: false, isExternal: true };
+          }
+        } else if (state.checkerboard) {
+          // 真正的梅花座：依棋盤格 (r + c) % 2 男女交錯排，不留空格
+          const parity = t % 2; // 交替嘗試「偶格男奇格女」與「偶格女奇格男」
+          const maleSlots = [];
+          const femaleSlots = [];
+          shuffledIdx.forEach(idx => {
+            const seat = cand[idx];
+            if ((seat.r + seat.c) % 2 === parity) maleSlots.push(idx);
+            else femaleSlots.push(idx);
+          });
+
+          const males = shuffledSt.filter(s => s.gender === '男');
+          const females = shuffledSt.filter(s => s.gender === '女');
+          const others = shuffledSt.filter(s => s.gender !== '男' && s.gender !== '女');
+
+          const remSt = [];
+          const remSlots = [];
+
+          const mCount = Math.min(males.length, maleSlots.length);
+          for (let k = 0; k < mCount; k++) {
+            cand[maleSlots[k]].student = { ...males[k], isHomeRetained: false, isExternal: isGrouping };
+          }
+          remSt.push(...males.slice(mCount));
+          remSlots.push(...maleSlots.slice(mCount));
+
+          const fCount = Math.min(females.length, femaleSlots.length);
+          for (let k = 0; k < fCount; k++) {
+            cand[femaleSlots[k]].student = { ...females[k], isHomeRetained: false, isExternal: isGrouping };
+          }
+          remSt.push(...females.slice(fCount));
+          remSlots.push(...femaleSlots.slice(fCount));
+
+          // 多出的同學自動補進剩餘空位
+          remSt.push(...others);
+          const remSlotsShuffled = shuffleArray(remSlots);
+          for (let k = 0; k < remSt.length; k++) {
+            cand[remSlotsShuffled[k]].student = { ...remSt[k], isHomeRetained: false, isExternal: isGrouping };
+          }
+        } else {
+          for (let k = 0; k < shuffledSt.length; k++) {
+            cand[shuffledIdx[k]].student = { ...shuffledSt[k], isHomeRetained: false, isExternal: isGrouping };
+          }
+        }
+
+        const sc = scorePlacement(cand, rows, cols, historyRecord, state.checkerboard && !isGrouping);
+        if (!bestScore || sc.penalty < bestScore.penalty) {
+          bestScore = sc;
+          bestSeats = cand;
+          if (bestScore.penalty === 0) break;
+        }
+      }
+
+      // 統計同性別遞補人數
+      let sameGenderFillCount = 0;
+      if (isGrouping && bestSeats) {
+        bestSeats.forEach(s => {
+          if (s.student && !s.student.isHomeRetained && s.student.gender && s.vacatedGender && s.student.gender === s.vacatedGender) {
+            sameGenderFillCount++;
+          }
+        });
+      }
+
+      state.seats = bestSeats;
+      state.selectedIndex = null;
+      state.lastMetrics = bestScore;
+
+      saveHistory(state.seats);
+      renderGrid();
+      renderQualityBanner(bestScore, isGrouping ? sameGenderFillCount : null, unplaced.length);
+
+      if (isGrouping && homeRetainedCount > 0) {
+        showToast(`排位完成！已鎖定 ${homeRetainedCount} 位原班生，同性別遞補 ${sameGenderFillCount} / ${unplaced.length} 人。`, 'success');
+      } else if (bestScore.conflictPairs === 0) {
+        showToast('智慧排位完成！黑名單 0 衝突。', 'success');
+      } else {
+        showToast(`排位完成，仍有 ${bestScore.conflictPairs} 組衝突，建議微調。`, 'warning');
+      }
+    }
+
+    // =========================================================================
+    //  畫面渲染
+    // =========================================================================
+    function renderPlanTypeButtons() {
+      el.planTypeBtns.forEach(btn => {
+        const active = btn.dataset.type === state.planType;
+        const dot = btn.querySelector('.type-dot');
+        if (active) {
+          btn.className = 'plan-type-btn w-full text-left px-3.5 py-2 rounded-xl text-sm font-bold border transition flex items-center justify-between bg-indigoDeep text-white border-indigoDeep shadow-sm';
+          dot.className = 'type-dot w-2 h-2 rounded-full bg-amber-300';
+        } else {
+          btn.className = 'plan-type-btn w-full text-left px-3.5 py-2 rounded-xl text-sm font-medium border transition flex items-center justify-between bg-white text-slate-700 border-slate-200 hover:bg-slate-50';
+          dot.className = 'type-dot w-2 h-2 rounded-full bg-slate-300';
+        }
+      });
+
+      const isHome = state.planType === '原班座位表';
+      el.sameGenderWrapper.classList.toggle('opacity-50', isHome);
+      el.lockHomeWrapper.classList.toggle('opacity-50', isHome);
+    }
+
+    function renderHeader() {
+      el.canvasTitle.textContent = `${state.className || '未命名班級'} - ${state.planType}`;
+      const now = new Date();
+      el.canvasDate.textContent = `更新日期：${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, '0')}/${String(now.getDate()).padStart(2, '0')}`;
+    }
+
+    function renderQualityBanner(metrics, sameGenderFillCount = null, externalTotal = 0) {
+      if (!metrics) {
+        el.qualityBanner.classList.add('hidden');
+        return;
+      }
+      el.qualityBanner.classList.remove('hidden');
+      el.qualityBanner.classList.add('flex');
+
+      if (metrics.conflictPairs === 0) {
+        el.qualityConflict.textContent = '✓ 黑名單 0 衝突';
+        el.qualityConflict.className = 'px-2.5 py-1 rounded-lg font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
+      } else {
+        el.qualityConflict.textContent = `⚠ 衝突 ${metrics.conflictPairs} 組`;
+        el.qualityConflict.className = 'px-2.5 py-1 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200';
+      }
+
+      const disabledCount = state.seats.filter(s => s.disabled).length;
+      const lockedStudentCount = state.seats.filter(s => !s.disabled && s.locked && s.student).length;
+      if (disabledCount > 0 || lockedStudentCount > 0) {
+        const parts = [];
+        if (disabledCount > 0) parts.push(`不排 ${disabledCount} 格`);
+        if (lockedStudentCount > 0) parts.push(`鎖定學生 ${lockedStudentCount} 人`);
+        el.qualityLocked.textContent = `🔒 ${parts.join('｜')}`;
+        el.qualityLocked.classList.remove('hidden');
+      } else {
+        el.qualityLocked.classList.add('hidden');
+      }
+
+      if (state.checkerboard && metrics.alternateRate !== null) {
+        el.qualityCheckerboard.textContent = `梅花座男女交錯率 ${metrics.alternateRate}%`;
+        el.qualityCheckerboard.className = 'px-2.5 py-1 rounded-lg font-semibold bg-sky-50 text-sky-800 border border-sky-200';
+        el.qualityCheckerboard.classList.remove('hidden');
+      } else {
+        el.qualityCheckerboard.classList.add('hidden');
+      }
+
+      if (sameGenderFillCount !== null && externalTotal > 0) {
+        el.qualityGender.textContent = `同性別遞補 ${sameGenderFillCount} / ${externalTotal} 人`;
+        el.qualityGender.className = 'px-2.5 py-1 rounded-lg font-semibold bg-violet-50 text-violet-800 border border-violet-200';
+        el.qualityGender.classList.remove('hidden');
+      } else {
+        el.qualityGender.classList.add('hidden');
+      }
+
+      el.qualityZone.textContent = metrics.zoneChangeRate !== null
+        ? `九宮格更換率 ${metrics.zoneChangeRate}%`
+        : '九宮格輪替：首次紀錄';
+
+      el.qualityNeighbor.textContent = metrics.neighborChangeRate !== null
+        ? `鄰居更換率 ${metrics.neighborChangeRate}%`
+        : '鄰居輪替：首次紀錄';
+    }
+
+    function renderGrid() {
+      const { rows, cols, seats, teacherView, showZoneBadge, showZoneBorder } = state;
+      el.seatingGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      el.seatingGrid.innerHTML = '';
+
+      if (teacherView) {
+        el.rearTop.classList.remove('hidden');
+        el.podiumTop.classList.add('hidden');
+        el.podiumBottom.classList.remove('hidden');
+      } else {
+        el.rearTop.classList.add('hidden');
+        el.podiumTop.classList.remove('hidden');
+        el.podiumBottom.classList.add('hidden');
+      }
+
+      const { conflictSeatIndices, pairCount } = findConflicts(seats, rows, cols);
+      if (pairCount > 0) {
+        el.conflictLiveBadge.textContent = `⚠ 目前有 ${pairCount} 組不可相鄰衝突`;
+        el.conflictLiveBadge.classList.remove('hidden');
+      } else {
+        el.conflictLiveBadge.classList.add('hidden');
+      }
+
+      const displayIndices = [];
+      for (let i = 0; i < seats.length; i++) displayIndices.push(i);
+      if (teacherView) displayIndices.reverse();
+
+      for (const idx of displayIndices) {
+        const seat = seats[idx];
+        const zoneIdx = getZoneIndex(seat.r, seat.c, rows, cols);
+        const isConflict = conflictSeatIndices.has(idx);
+        const isSelected = state.selectedIndex === idx;
+
+        let zoneBorderStyle = '';
+        if (showZoneBorder && !teacherView) {
+          const nextRowZone = seat.r + 1 < rows ? getZoneIndex(seat.r + 1, seat.c, rows, cols) : zoneIdx;
+          const nextColZone = seat.c + 1 < cols ? getZoneIndex(seat.r, seat.c + 1, rows, cols) : zoneIdx;
+          if (nextColZone !== zoneIdx) zoneBorderStyle += 'border-right: 3px solid rgba(51, 70, 120, 0.22);';
+          if (nextRowZone !== zoneIdx) zoneBorderStyle += 'border-bottom: 3px solid rgba(51, 70, 120, 0.22);';
+        }
+
+        const card = document.createElement('div');
+        card.dataset.index = idx;
+        if (zoneBorderStyle) card.setAttribute('style', zoneBorderStyle);
+
+        if (seat.disabled) {
+          card.className = 'seat-card seat-disabled relative min-h-[84px] sm:min-h-[98px] rounded-2xl border border-slate-300 flex flex-col items-center justify-center p-2 cursor-pointer select-none transition hover:border-slate-500';
+          card.innerHTML = `<span class="text-[11px] font-bold text-slate-500">🚫 鎖定不排</span><span class="no-print text-[9px] text-slate-400 mt-0.5">雙擊解除</span>`;
+          card.title = '再按兩下可解除鎖定並恢復為可用座位';
+          card.addEventListener('dblclick', () => handleSeatDoubleClick(idx));
+        } else {
+          const st = seat.student;
+          const isHomeRetained = st && st.isHomeRetained;
+          const isExternal = st && st.isExternal && !isHomeRetained;
+          const isUserLocked = seat.locked && st && !isHomeRetained;
+          const baseClasses = isHomeRetained
+            ? 'bg-mintSoft border-mintBorder/80 border-2'
+            : isUserLocked
+              ? 'bg-amber-50/60 border-amber-400 border-2'
+              : 'bg-white border-slate-200 border';
+
+          card.className = `seat-card relative min-h-[84px] sm:min-h-[98px] rounded-2xl ${baseClasses} shadow-sm hover:shadow-md flex flex-col justify-between p-2.5 cursor-grab active:cursor-grabbing select-none transition ${isConflict ? 'seat-conflict' : ''} ${isSelected ? 'seat-selected' : ''}`;
+          card.draggable = true;
+          card.title = st ? '按兩下可鎖定／解除鎖定此學生座位' : '按兩下可將此空位鎖定不排';
+
+          // 上排：九宮格區域標籤與右上角鎖定按鈕
+          const topRow = document.createElement('div');
+          topRow.className = 'flex items-center justify-between gap-1';
+          topRow.innerHTML = showZoneBadge
+            ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${ZONE_COLORS[zoneIdx]}">${ZONE_LABELS[zoneIdx]}</span>`
+            : `<span></span>`;
+
+          const lockBtn = document.createElement('button');
+          lockBtn.type = 'button';
+          lockBtn.className = `no-print p-1 rounded-lg transition ${seat.locked ? 'text-teal-700 bg-teal-100/80' : 'text-slate-300 hover:text-slate-600 hover:bg-slate-100'}`;
+          lockBtn.title = seat.locked ? '已鎖定（點擊解鎖）' : '點擊鎖定此座位';
+          lockBtn.innerHTML = seat.locked
+            ? `<svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M5 9V7a5 5 0 0110 0v2a2 2 0 012 2v5a2 2 0 01-2 2H5a2 2 0 01-2-2v-5a2 2 0 012-2zm8-2v2H7V7a3 3 0 016 0z" clip-rule="evenodd"/></svg>`
+            : `<svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z"/></svg>`;
+          lockBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            seat.locked = !seat.locked;
+            renderGrid();
+          });
+          topRow.appendChild(lockBtn);
+
+          // 中排：座號與姓名（含性別圓點）
+          const centerRow = document.createElement('div');
+          centerRow.className = 'text-center my-auto py-1';
+          if (st) {
+            let genderDot = '';
+            if (state.showGenderBadge && st.gender) {
+              const dotColor = st.gender === '男' ? 'bg-sky-500' : 'bg-rose-400';
+              genderDot = `<span title="${st.gender}" class="inline-block w-2 h-2 rounded-full ${dotColor} mr-1"></span>`;
+            }
+            centerRow.innerHTML = `
+              <div class="text-[11px] font-semibold ${isHomeRetained ? 'text-teal-700' : 'text-slate-400'} leading-none mb-0.5 flex items-center justify-center">${genderDot}${escapeHtml(st.id)}</div>
+              <div class="text-sm sm:text-base font-bold text-indigoDeep leading-tight truncate">${escapeHtml(st.name)}</div>
+            `;
+          } else {
+            centerRow.innerHTML = `<div class="text-xs text-slate-300 font-medium">空位</div>`;
+          }
+
+          // 下排：狀態標籤
+          const bottomRow = document.createElement('div');
+          bottomRow.className = 'flex items-center justify-center min-h-[15px]';
+          if (isConflict) {
+            bottomRow.innerHTML = `<span class="text-[10px] font-bold text-rose-600">⚠ 不可相鄰</span>`;
+          } else if (isHomeRetained) {
+            bottomRow.innerHTML = `<span class="text-[10px] font-semibold text-teal-700">🔒 原班保留</span>`;
+          } else if (isExternal && state.planType !== '原班座位表') {
+            if (st.gender && seat.vacatedGender && st.gender === seat.vacatedGender) {
+              const tip = seat.vacatedName ? `遞補原座位：${seat.vacatedName}（${seat.vacatedGender}）` : `同性別遞補（${seat.vacatedGender}）`;
+              bottomRow.innerHTML = `<span title="${escapeHtml(tip)}" class="text-[9px] font-semibold text-violet-700 bg-violet-100/90 px-1.5 py-0.5 rounded">同性別遞補</span>`;
+            } else {
+              bottomRow.innerHTML = `<span class="text-[9px] font-medium text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded">外班</span>`;
+            }
+          }
+
+          card.appendChild(topRow);
+          card.appendChild(centerRow);
+          card.appendChild(bottomRow);
+          // 交換互動：點擊、雙擊鎖定 & 拖曳
+          card.addEventListener('click', () => handleSeatClick(idx));
+          card.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            handleSeatDoubleClick(idx);
+          });
+          card.addEventListener('dragstart', (e) => {
+            state.draggedIndex = idx;
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', String(idx));
+            card.classList.add('opacity-50');
+          });
+          card.addEventListener('dragend', () => {
+            card.classList.remove('opacity-50');
+            state.draggedIndex = null;
+          });
+          card.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            card.classList.add('drag-over');
+          });
+          card.addEventListener('dragleave', () => {
+            card.classList.remove('drag-over');
+          });
+          card.addEventListener('drop', (e) => {
+            e.preventDefault();
+            card.classList.remove('drag-over');
+            const fromIdx = state.draggedIndex !== null ? state.draggedIndex : Number(e.dataTransfer.getData('text/plain'));
+            if (!Number.isNaN(fromIdx) && fromIdx !== idx) {
+              swapSeats(fromIdx, idx);
+            }
+          });
+        }
+
+        el.seatingGrid.appendChild(card);
+      }
+
+      updateCounters();
+    }
+
+    function updateLockedBadgeLive() {
+      if (!el.qualityLocked) return;
+      const disabledCount = state.seats.filter(s => s.disabled).length;
+      const lockedStudentCount = state.seats.filter(s => !s.disabled && s.locked && s.student).length;
+      if (disabledCount > 0 || lockedStudentCount > 0) {
+        const parts = [];
+        if (disabledCount > 0) parts.push(`不排 ${disabledCount} 格`);
+        if (lockedStudentCount > 0) parts.push(`鎖定學生 ${lockedStudentCount} 人`);
+        el.qualityLocked.textContent = `🔒 ${parts.join('｜')}`;
+        el.qualityLocked.classList.remove('hidden');
+        el.qualityBanner.classList.remove('hidden');
+        el.qualityBanner.classList.add('flex');
+      } else {
+        el.qualityLocked.classList.add('hidden');
+      }
+    }
+
+    function handleSeatDoubleClick(idx) {
+      const seat = state.seats[idx];
+      if (!seat) return;
+      state.selectedIndex = null;
+
+      if (seat.disabled) {
+        // 空位停用中 -> 解除鎖定不排
+        seat.disabled = false;
+        seat.locked = false;
+        showToast('已解除鎖定，此座位恢復為可用狀態。', 'info');
+      } else if (seat.student) {
+        // 有學生的座位 -> 切換鎖定該學生
+        seat.locked = !seat.locked;
+        if (seat.locked) {
+          showToast(`已鎖定「${seat.student.name}」的座位，一鍵排位時不會移動。`, 'success');
+        } else {
+          showToast(`已解除「${seat.student.name}」的座位鎖定。`, 'info');
+        }
+      } else {
+        // 空位 -> 鎖定不排
+        seat.disabled = true;
+        seat.locked = false;
+        showToast('已將此空位設為「🚫 鎖定不排」，一鍵排位時將自動跳過。', 'warning');
+      }
+
+      renderGrid();
+      updateLockedBadgeLive();
+    }
+
+    function toggleSeatDisabled(idx) {
+      handleSeatDoubleClick(idx);
+    }
+
+    function handleSeatClick(idx) {
+      if (state.selectedIndex === null) {
+        state.selectedIndex = idx;
+        renderGrid();
+      } else if (state.selectedIndex === idx) {
+        state.selectedIndex = null;
+        renderGrid();
+      } else {
+        swapSeats(state.selectedIndex, idx);
+        state.selectedIndex = null;
+      }
+    }
+
+    function swapSeats(fromIdx, toIdx) {
+      const sA = state.seats[fromIdx];
+      const sB = state.seats[toIdx];
+      if (!sA || !sB || sA.disabled || sB.disabled) return;
+
+      const tmpSt = sA.student;
+      const tmpLk = sA.locked;
+      sA.student = sB.student;
+      sA.locked = sB.locked;
+      sB.student = tmpSt;
+      sB.locked = tmpLk;
+
+      saveHistory(state.seats);
+      if (isPlanLocked(state.planType)) {
+        saveLockedPlan(state.planType, state.seats);
+      }
+      renderGrid();
+    }
+
+    // =========================================================================
+    //  事件綁定
+    // =========================================================================
+    el.classNameInput.addEventListener('input', () => {
+      state.className = el.classNameInput.value.trim() || '908';
+      renderHeader();
+      updateHistoryStatusUI();
+      updateConfirmedHomeUI();
+    });
+
+    el.planTypeBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.planType = btn.dataset.type;
+        renderPlanTypeButtons();
+        renderHeader();
+        updateHistoryStatusUI();
+        updateConfirmedHomeUI();
+        updatePlanLockUI();
+        updateRosterBadges();
+        updateCounters();
+
+        const locked = loadLockedPlan(state.planType);
+        if (locked && Array.isArray(locked.seats)) {
+          state.rows = locked.rows || state.rows;
+          state.cols = locked.cols || state.cols;
+          el.rowsInput.value = state.rows;
+          el.colsInput.value = state.cols;
+          state.seats = locked.seats.map(s => ({ ...s, student: s.student ? { ...s.student } : null }));
+          state.selectedIndex = null;
+          renderGrid();
+          showToast(`已載入鎖定中的「${state.planType}」（不會自動重排）。`, 'info');
+        } else {
+          runSmartSeating();
+        }
+      });
+    });
+
+    function handleGridResize() {
+      const newRows = Math.max(2, Math.min(12, Number(el.rowsInput.value) || 6));
+      const newCols = Math.max(2, Math.min(12, Number(el.colsInput.value) || 5));
+      el.rowsInput.value = newRows;
+      el.colsInput.value = newCols;
+      state.rows = newRows;
+      state.cols = newCols;
+      state.seats = buildEmptySeats(newRows, newCols, state.checkerboard);
+      state.selectedIndex = null;
+      renderGrid();
+    }
+    el.rowsInput.addEventListener('change', handleGridResize);
+    el.colsInput.addEventListener('change', handleGridResize);
+
+    el.checkerboardToggle.addEventListener('change', () => {
+      state.checkerboard = el.checkerboardToggle.checked;
+      // 梅花座不再停用任何座位，直接重新執行智慧排位進行男女交錯
+      runSmartSeating();
+    });
+
+    el.sameGenderToggle.addEventListener('change', () => {
+      state.sameGenderFill = el.sameGenderToggle.checked;
+    });
+
+    el.lockHomeToggle.addEventListener('change', () => {
+      state.lockHomeStudents = el.lockHomeToggle.checked;
+    });
+
+    // 三份手動文字框即時同步
+    Object.entries(ROSTER_MAP).forEach(([planType, refs]) => {
+      refs.textarea().addEventListener('input', (e) => {
+        state.rosters[planType] = e.target.value;
+        updateRosterBadges();
+        updateCounters();
+      });
+    });
+
+    // 綁定三個獨立拖曳/點擊上傳區
+    function bindDropzone(zoneEl, inputEl, targetPlanType) {
+      zoneEl.addEventListener('click', () => inputEl.click());
+      inputEl.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (file) handleRosterFile(file, targetPlanType);
+        e.target.value = '';
+      });
+      zoneEl.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        zoneEl.classList.add('bg-indigo-50/80');
+      });
+      zoneEl.addEventListener('dragleave', () => {
+        zoneEl.classList.remove('bg-indigo-50/80');
+      });
+      zoneEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        zoneEl.classList.remove('bg-indigo-50/80');
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handleRosterFile(file, targetPlanType);
+      });
+    }
+    bindDropzone(el.dropzoneHome, el.fileInputHome, '原班座位表');
+    bindDropzone(el.dropzoneEnglish, el.fileInputEnglish, '英文分組座位表');
+    bindDropzone(el.dropzoneMath, el.fileInputMath, '數學分組座位表');
+
+    // 載入三份範例名單
+    el.loadSampleBtn.addEventListener('click', () => {
+      Object.keys(SAMPLE_DATA).forEach(type => {
+        state.rosters[type] = SAMPLE_DATA[type];
+        ROSTER_MAP[type].textarea().value = SAMPLE_DATA[type];
+        setInlineStatus(type, `✓ 已載入範例名單（${parseStudents(SAMPLE_DATA[type]).length} 人）`, false);
+      });
+      updateRosterBadges();
+      updateCounters();
+      runSmartSeating();
+      showToast('已載入原班、英文分組與數學分組三份完整範例名單！', 'success');
+    });
+
+    // 下載 Excel 標準範本
+    el.downloadTemplateBtn.addEventListener('click', () => {
+      if (typeof XLSX === 'undefined') {
+        showToast('Excel 元件尚未載入完成，請確認網路連線後再試。', 'error');
+        return;
+      }
+      const rows = [
+        ['班級', '座號', '姓名', '性別', '不可相鄰(座號或姓名)'],
+        ['908', '1', '王小明', '男', '2 5'],
+        ['908', '2', '李小華', '女', '1'],
+        ['908', '3', '陳美玲', '女', '4'],
+        ['908', '4', '林志豪', '男', '3 8'],
+      ];
+      const ws = XLSX.utils.aoa_to_sheet(rows);
+      ws['!cols'] = [{ wch: 8 }, { wch: 8 }, { wch: 12 }, { wch: 8 }, { wch: 24 }];
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '學生名單');
+      XLSX.writeFile(wb, `${state.className || '班級'}_座位表標準範本.xlsx`);
+      showToast('已下載標準 Excel 範本（含性別與不可相鄰欄位）！', 'success');
+    });
+
+    el.generateBtn.addEventListener('click', runSmartSeating);
+    el.confirmHomeBtn.addEventListener('click', confirmCurrentHomeLayout);
+    el.togglePlanLockBtn.addEventListener('click', toggleCurrentPlanLock);
+    if (el.clearHistoryBtn) {
+      el.clearHistoryBtn.addEventListener('click', async () => {
+        const ok = await showConfirm('清除歷史紀錄', `確定要清除「${state.className} - ${state.planType}」的九宮格與鄰居歷史紀錄嗎？`);
+        if (!ok) return;
+        localStorage.removeItem(getHistoryKey());
+        if (state.planType === '原班座位表') {
+          localStorage.removeItem(getHomeLayoutKey());
+        }
+        updateHistoryStatusUI();
+        showToast('已清除歷史紀錄，下次排位將視為首次紀錄。', 'info');
+      });
+    }
+
+    if (el.printBtn) {
+      el.printBtn.addEventListener('click', () => window.print());
+    }
+
+    el.toggleViewBtn.addEventListener('click', () => {
+      state.teacherView = !state.teacherView;
+      el.viewModeLabel.textContent = state.teacherView ? '老師視角（講台在下）' : '學生視角（講台在上）';
+      renderGrid();
+    });
+
+    el.toggleGenderBadgeBtn.addEventListener('click', () => {
+      state.showGenderBadge = !state.showGenderBadge;
+      el.toggleGenderBadgeBtn.textContent = `性別標示：${state.showGenderBadge ? '顯示' : '隱藏'}`;
+      renderGrid();
+    });
+
+    el.toggleZoneBadgeBtn.addEventListener('click', () => {
+      state.showZoneBadge = !state.showZoneBadge;
+      el.toggleZoneBadgeBtn.textContent = `九宮格標籤：${state.showZoneBadge ? '顯示' : '隱藏'}`;
+      renderGrid();
+    });
+
+    el.toggleZoneBorderBtn.addEventListener('click', () => {
+      state.showZoneBorder = !state.showZoneBorder;
+      el.toggleZoneBorderBtn.textContent = `九宮格邊界：${state.showZoneBorder ? '顯示' : '隱藏'}`;
+      renderGrid();
+    });
+
+    el.toggleSidebarBtn.addEventListener('click', () => {
+      el.sidebarPanel.classList.add('hidden');
+      el.expandSidebarFloating.classList.remove('hidden');
+      el.expandSidebarFloating.classList.add('flex');
+    });
+    el.expandSidebarFloating.addEventListener('click', () => {
+      el.sidebarPanel.classList.remove('hidden');
+      el.expandSidebarFloating.classList.add('hidden');
+      el.expandSidebarFloating.classList.remove('flex');
+    });
+
+    // =========================================================================
+    //  初始化啟動（預設載入 908 三份範例名單並執行初次老師視角排位）
+    // =========================================================================
+    window.onload = function () {
+      state.seats = buildEmptySeats(state.rows, state.cols, state.checkerboard);
+      Object.keys(SAMPLE_DATA).forEach(type => {
+        state.rosters[type] = SAMPLE_DATA[type];
+        ROSTER_MAP[type].textarea().value = SAMPLE_DATA[type];
+      });
+      renderPlanTypeButtons();
+      renderHeader();
+      updateRosterBadges();
+      updateHistoryStatusUI();
+      updateConfirmedHomeUI();
+      updatePlanLockUI();
+      renderGrid();
+      const initialLocked = loadLockedPlan(state.planType);
+      if (initialLocked && Array.isArray(initialLocked.seats)) {
+        state.seats = initialLocked.seats.map(s => ({ ...s, student: s.student ? { ...s.student } : null }));
+        renderGrid();
+      } else {
+        runSmartSeating();
+      }
+    };
+  </script>
+</body>
+</html>
