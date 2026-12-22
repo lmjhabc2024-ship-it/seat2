@@ -168,6 +168,18 @@
               <label for="class-name-input" class="block text-xs font-semibold text-slate-600 mb-1.5">班級名稱</label>
               <input id="class-name-input" type="text" value="908" placeholder="例如：908"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigoSoft/30 focus:border-indigoSoft text-sm font-medium transition" />
+              <!-- 依班級名稱記憶 / 取消記憶匯入名單 -->
+              <div class="grid grid-cols-2 gap-2 mt-2">
+                <button id="save-class-roster-btn" type="button"
+                  class="py-1.5 px-2.5 rounded-xl text-[11px] font-bold bg-indigo-50 hover:bg-indigo-100 text-indigoDeep border border-indigo-200/80 transition flex items-center justify-center gap-1">
+                  <span>💾</span> 記憶此班名單
+                </button>
+                <button id="clear-class-roster-btn" type="button"
+                  class="py-1.5 px-2.5 rounded-xl text-[11px] font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/80 transition flex items-center justify-center gap-1">
+                  <span>🗑️</span> 取消此班記憶
+                </button>
+              </div>
+              <div id="saved-roster-badge" class="hidden mt-1.5 text-[10px] font-semibold text-indigo-800 bg-indigo-50/70 border border-indigo-200/70 rounded-lg px-2.5 py-1 text-center"></div>
             </div>
 
             <div>
@@ -677,6 +689,9 @@
     // =========================================================================
     const el = {
       classNameInput: document.getElementById('class-name-input'),
+      saveClassRosterBtn: document.getElementById('save-class-roster-btn'),
+      clearClassRosterBtn: document.getElementById('clear-class-roster-btn'),
+      savedRosterBadge: document.getElementById('saved-roster-badge'),
       planTypeBtns: document.querySelectorAll('.plan-type-btn'),
       crossCompareBar: document.getElementById('cross-compare-bar'),
       crossCompareText: document.getElementById('cross-compare-text'),
@@ -1111,6 +1126,103 @@
 
     function getLockedPlanKey(planType = state.planType) {
       return `${STORAGE_PREFIX}${state.className}_${planType}_locked_layout`;
+    }
+
+    function getSavedRosterKey(className = state.className) {
+      return `${STORAGE_PREFIX}${className}_saved_rosters`;
+    }
+
+    function saveClassRosters() {
+      const cls = (state.className || '').trim();
+      if (!cls) {
+        showToast('請先輸入班級名稱再記憶名單。', 'warning');
+        return;
+      }
+      const total = Object.values(state.rosters).reduce((acc, text) => acc + parseStudents(text).length, 0);
+      if (total === 0) {
+        showToast('目前三份名單皆為空，請先匯入或輸入名單。', 'warning');
+        return;
+      }
+      localStorage.setItem(getSavedRosterKey(cls), JSON.stringify({
+        savedAt: Date.now(),
+        rows: state.rows,
+        cols: state.cols,
+        rosters: { ...state.rosters },
+      }));
+      updateSavedRosterUI();
+      showToast(`已記憶「${cls}」的三份名單與行列設定！下次輸入此班級將自動載入。`, 'success');
+    }
+
+    function loadClassRosters(className = state.className) {
+      try {
+        const raw = localStorage.getItem(getSavedRosterKey(className));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.rosters) return parsed;
+      } catch {}
+      return null;
+    }
+
+    function clearClassRosters() {
+      const cls = (state.className || '').trim();
+      if (!cls) return;
+      const existing = loadClassRosters(cls);
+      if (!existing) {
+        showToast(`「${cls}」目前沒有已記憶的名單資料。`, 'info');
+        return;
+      }
+      localStorage.removeItem(getSavedRosterKey(cls));
+      updateSavedRosterUI();
+      showToast(`已取消「${cls}」的記憶名單，下次可重新匯入最新資料。`, 'info');
+    }
+
+    function applySavedRostersIfExists(className, silent = false) {
+      const saved = loadClassRosters(className);
+      if (!saved) {
+        updateSavedRosterUI();
+        return false;
+      }
+      ['原班座位表', '英文分組座位表', '數學分組座位表'].forEach(type => {
+        const text = saved.rosters[type] || '';
+        state.rosters[type] = text;
+        ROSTER_MAP[type].textarea().value = text;
+        const count = parseStudents(text).length;
+        if (count > 0) {
+          setInlineStatus(type, `✓ 已載入記憶名單（${count} 人）`, false);
+        } else {
+          ROSTER_MAP[type].status().classList.add('hidden');
+        }
+      });
+      if (saved.rows && saved.cols) {
+        state.rows = saved.rows;
+        state.cols = saved.cols;
+        el.rowsInput.value = saved.rows;
+        el.colsInput.value = saved.cols;
+        state.seats = buildEmptySeats(state.rows, state.cols);
+      }
+      updateRosterBadges();
+      updateCounters();
+      updateSavedRosterUI();
+      if (!silent) {
+        showToast(`已自動載入「${className}」的記憶名單！`, 'info');
+      }
+      return true;
+    }
+
+    function updateSavedRosterUI() {
+      if (!el.savedRosterBadge) return;
+      const saved = loadClassRosters(state.className);
+      if (saved && saved.rosters) {
+        const d = new Date(saved.savedAt);
+        const timeStr = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+        const hCount = parseStudents(saved.rosters['原班座位表'] || '').length;
+        const eCount = parseStudents(saved.rosters['英文分組座位表'] || '').length;
+        const mCount = parseStudents(saved.rosters['數學分組座位表'] || '').length;
+        el.savedRosterBadge.textContent = `✓ 已記憶（${timeStr}｜原 ${hCount} / 英 ${eCount} / 數 ${mCount} 人）`;
+        el.savedRosterBadge.classList.remove('hidden');
+      } else {
+        el.savedRosterBadge.classList.add('hidden');
+      }
     }
 
     function loadConfirmedHomeLayout() {
@@ -2071,11 +2183,35 @@
     // =========================================================================
     //  事件綁定
     // =========================================================================
+    let classInputTimer = null;
     el.classNameInput.addEventListener('input', () => {
       state.className = el.classNameInput.value.trim() || '908';
       renderHeader();
       updateHistoryStatusUI();
       updateConfirmedHomeUI();
+      updatePlanLockUI();
+      updateSavedRosterUI();
+
+      // 停頓 350ms 後自動檢查該班級是否有記憶過名單
+      clearTimeout(classInputTimer);
+      classInputTimer = setTimeout(() => {
+        const loaded = applySavedRostersIfExists(state.className, false);
+        if (loaded) {
+          const locked = loadLockedPlan(state.planType);
+          if (locked && Array.isArray(locked.seats)) {
+            state.seats = locked.seats.map(s => ({ ...s, student: s.student ? { ...s.student } : null }));
+            renderGrid();
+          } else {
+            runSmartSeating();
+          }
+        }
+      }, 350);
+    });
+
+    el.saveClassRosterBtn.addEventListener('click', saveClassRosters);
+    el.clearClassRosterBtn.addEventListener('click', async () => {
+      const ok = await showConfirm('取消班級記憶名單', `確定要取消「${state.className}」已記憶的三份名單嗎？之後可重新匯入最新人數。`);
+      if (ok) clearClassRosters();
     });
 
     el.planTypeBtns.forEach(btn => {
@@ -2262,16 +2398,20 @@
     // =========================================================================
     window.onload = function () {
       state.seats = buildEmptySeats(state.rows, state.cols, state.checkerboard);
-      Object.keys(SAMPLE_DATA).forEach(type => {
-        state.rosters[type] = SAMPLE_DATA[type];
-        ROSTER_MAP[type].textarea().value = SAMPLE_DATA[type];
-      });
+      const hasSaved = applySavedRostersIfExists(state.className, true);
+      if (!hasSaved) {
+        Object.keys(SAMPLE_DATA).forEach(type => {
+          state.rosters[type] = SAMPLE_DATA[type];
+          ROSTER_MAP[type].textarea().value = SAMPLE_DATA[type];
+        });
+      }
       renderPlanTypeButtons();
       renderHeader();
       updateRosterBadges();
       updateHistoryStatusUI();
       updateConfirmedHomeUI();
       updatePlanLockUI();
+      updateSavedRosterUI();
       renderGrid();
       const initialLocked = loadLockedPlan(state.planType);
       if (initialLocked && Array.isArray(initialLocked.seats)) {
